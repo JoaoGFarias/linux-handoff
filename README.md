@@ -21,6 +21,8 @@ moment, and tested mostly against Artix → [Omarchy](https://omarchy.org), but 
 
 It follows your live Omarchy theme colours if present, otherwise a dark default.
 
+**GnuPG:** `common.conf` stays on the old laptop. If it enables `use-keyboxd`, only that line is written here, unless this machine already has its own keyring. The keys listed on both machines are then compared, and a missing key marks the item as failed. This check applies when `.gnupg` is placed in your home, not when it is staged.
+
 ## Install & run
 
 Requires Python ≥ 3.13, `rsync` ≥ 3.2.5 and `ssh` on **both** machines, and an SSH server running on the old laptop.

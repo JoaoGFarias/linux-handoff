@@ -19,8 +19,8 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, DataTable, Footer, Input, ProgressBar, RichLog, Static
 
-from .. import sanitize
-from ..conn import ConnError, ConnLost
+from .. import gnupg, sanitize
+from ..conn import Conn, ConnError, ConnLost
 from ..inventory import EXCLUDES, Item, human
 from ..widgets import StepBar
 
@@ -264,6 +264,7 @@ class TransferScreen(Screen):
         self.failures: list[tuple[Item, str]] = []
         self.warnings: list[Item] = []
         self.skipped_lost: list[Item] = []
+        self.gnupg_notes: list[str] = []
 
     def compose(self) -> ComposeResult:
         self._dry = bool(getattr(self.app, "dry_run", False))
@@ -362,13 +363,16 @@ class TransferScreen(Screen):
             rdest = dest
             if self._dry and not item.is_dir and not os.path.isdir(os.path.dirname(dest)):
                 rdest = os.path.dirname(dest).rstrip("/") + "/"   # rsync -n cannot create parents; nothing is written
+            gpg_home = item.group == "secrets" and item.name == ".gnupg" and not staged and not self._dry
+            keep_keyring = gpg_home and gnupg.has_own_keyring(dest)
             extra = extra_excludes(app, item, dest)
             if extra:
                 self.excluded.append(f"{item.name}: " + ", ".join(e.lstrip("/") for e in extra))
             kw = {"dry_run": True} if self._dry else {}
             if staged or item.group == "secrets":
                 kw["secure_modes"] = True
-            argv = app.conn.rsync_argv(item.path, rdest, excludes=[*EXCLUDES, *extra],
+            locks = gnupg.LOCKS if item.group == "secrets" and item.name == ".gnupg" else []
+            argv = app.conn.rsync_argv(item.path, rdest, excludes=[*EXCLUDES, *extra, *locks],
                                        ignore_existing=ignore, is_dir=item.is_dir, **kw)
             self._log(f"{item.group}/{item.name} → {dest}")
             try:
@@ -394,7 +398,11 @@ class TransferScreen(Screen):
                     self._log(f"{item.name}: finished with warnings (rsync {rc})", "warning")
                 done_bytes += size
                 bar.update(progress=min(done_bytes, self.total))
-                self._finish_item(idx, item, "ok", warn=bool(rc))
+                good, msg = await self._finish_gnupg(item, dest, keep_keyring) if gpg_home else (True, "")
+                if good:
+                    self._finish_item(idx, item, "ok", warn=bool(rc))
+                else:
+                    self._finish_item(idx, item, "failed", "GnuPG: " + msg)
             else:
                 lines = [l for l in err.splitlines() if l.strip()]
                 keep = [l for l in lines if not l.startswith("rsync error")] or lines
@@ -411,6 +419,18 @@ class TransferScreen(Screen):
                 self._log(f"Could not write notes: {e}", "error")
         await asyncio.sleep(0.8)
         app.switch_screen(DoneScreen())
+
+    async def _finish_gnupg(self, item: Item, dest: str, keep_keyring: bool) -> tuple[bool, str]:
+        if not hasattr(self.app.conn, "run"):
+            return True, ""
+        try:
+            good, msg = await gnupg.finish(self.app.conn, Conn(local=True), item.path.rstrip("/"),
+                                           dest, keep_keyring)
+        except Exception as e:
+            good, msg = False, f"check failed: {type(e).__name__}"
+        self.gnupg_notes.append(msg)
+        self._log("GnuPG: " + msg, "success" if good else "error")
+        return good, msg
 
     async def _ensure_conn(self) -> bool:
         """True when the SSH master is usable (possibly after the user re-entered the password)."""
@@ -520,6 +540,8 @@ class TransferScreen(Screen):
             L += [f"- {clean(i.group)}/{clean(i.name)}" for i in self.warnings]
         if self.excluded:
             L += ["", f"## {RISKY_NOTE}", ""] + [f"- {clean(e)}" for e in self.excluded]
+        if self.gnupg_notes:
+            L += ["", "## GnuPG", ""] + [f"- {clean(m)}" for m in self.gnupg_notes]
         L += ["", "## Resume", "", RESUME_HINT]
         L += ["", "## Explicitly installed packages (old laptop)", "", *fenced(map(clean, inv.explicit_raw)),
               "", "## Foreign / AUR packages", "", *fenced(map(clean, inv.foreign_raw))]
