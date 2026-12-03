@@ -23,6 +23,14 @@ def home(tmp_path, monkeypatch):
     async def fake_local(cmd):
         return "vim\nyay-bin\n" if "Slq" in cmd else ""
     monkeypatch.setattr(I, "_local", fake_local)
+    # The source is the *local* machine here (Conn(local=True)); pin its OS so the host distro never matters.
+    real_scan = I.scan
+
+    async def scan_arch(conn, report, **kw):
+        kw.setdefault("source_os", "arch")
+        kw.setdefault("target_os", "arch")
+        return await real_scan(conn, report, **kw)
+    monkeypatch.setattr(I, "scan", scan_arch)
     return h
 
 

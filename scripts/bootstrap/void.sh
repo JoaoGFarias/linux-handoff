@@ -3,6 +3,7 @@
 # self-update first; -y answers prompts, -S syncs the repo index.
 . "$(dirname "$0")/common.sh"
 xbps-install -Syu xbps || true
-xbps-install -Syu
-xbps-install -y openssh rsync python3 curl ca-certificates git procps-ng bash
+retry xbps-install -Syu
+# gzip/tar: the image has no gzip, and tar (used by uv's installer and actions) needs it.
+retry xbps-install -y openssh rsync python3 curl ca-certificates git procps-ng bash tar gzip
 link_sshd; install_uv; report

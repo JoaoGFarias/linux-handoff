@@ -15,7 +15,8 @@ from artix_migrate.inventory import Inventory, Pkg
 from artix_migrate.screens import transfer as T
 from artix_migrate.screens.transfer import DoneScreen, TransferScreen
 
-PREFIX = {"pacman": ["sudo", "pacman", "-S", "--needed", "--"],
+YAY = ["yay", "-S", "--needed", "--answerclean", "None", "--answerdiff", "None", "--answeredit", "None", "--"]
+PREFIX = {"pacman": ["sudo", "pacman", "-S", "--needed", "--noconfirm", "--"],
           "apt": ["sudo", "apt-get", "install", "-y", "--"],
           "dnf": ["sudo", "dnf", "install", "-y", "--"],
           "zypper": ["sudo", "zypper", "--non-interactive", "install", "--"],
@@ -60,7 +61,7 @@ def test_pacman_helper_choice():
     assert T.build_install_cmds([Pkg("foo", "aur")], "paru", t) == [["paru", "-S", "--needed", "--", "foo"]]
     assert T.build_install_cmds([Pkg("foo", "aur")], "evil", t) == []   # not an allowed helper
     assert T.build_install_cmds([Pkg("foo", "aur")], False, t) == []
-    assert T.build_install_cmds([Pkg("foo", "aur")], True, t) == [["yay", "-S", "--needed", "--", "foo"]]
+    assert T.build_install_cmds([Pkg("foo", "aur")], True, t) == [YAY + ["foo"]]
 
 
 def test_pick_helper(monkeypatch):
@@ -100,7 +101,8 @@ def text_of(screen):
 async def run_install(tmp_path, monkeypatch, target, pkgs, which=lambda n: None):
     app = mkapp(tmp_path, target, pkgs)
     ran = []
-    monkeypatch.setattr(subprocess, "run", lambda c, *a, **k: ran.append(c) or SimpleNamespace(returncode=0))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(T, "_run_tee", lambda c, fd: ran.append(c) or (0, b""))
     monkeypatch.setattr("shutil.which", which)
     monkeypatch.setattr(app, "suspend", lambda: contextlib.nullcontext(), raising=False)
     monkeypatch.setattr("builtins.input", lambda *a: "")

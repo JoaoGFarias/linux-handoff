@@ -168,11 +168,18 @@ async def test_full_flow_through_scan(tmp_path):
             if isinstance(app.screen, SelectScreen):
                 break
         assert isinstance(app.screen, SelectScreen)
+        await pilot.pause(0.3)           # let the screen finish populating before we change the selection
         sl = app.screen.query_one("#sl-folders", SelectionList)
         sl.deselect_all()
         sl.select("folders:Documents")
-        await pilot.click("#go")
         await pilot.pause()
+        assert sl.selected == ["folders:Documents"]
+        await pilot.click("#go")
+        for _ in range(50):              # saving happens on Continue: wait for it instead of racing it
+            await pilot.pause(0.1)
+            if os.path.exists(S.default_path()):
+                break
+        assert os.path.exists(S.default_path())
     app2 = MigrateApp(demo=True)
     async with app2.run_test(size=(140, 50)) as pilot:
         await pilot.click("#connect")

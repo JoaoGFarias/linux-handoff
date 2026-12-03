@@ -98,3 +98,31 @@ async def test_items_capped_scan_completes(home):  # noqa: F811
 async def test_kb_superscript_digit_does_not_crash(home):  # noqa: F811
     inv = await I.scan(Fake(recs=["T\t²\tf\tx"]), lambda *a: None)
     assert [i.size_kb for i in inv.items] == [0]
+
+
+# Regression: killing only the direct child left grandchildren holding the stdout pipe, and
+# asyncio's proc.wait() then never returned (hang on hostile/huge output or on timeout).
+async def test_run_timeout_kills_grandchildren():
+    t = time.monotonic()
+    rc, out = await Conn(local=True).run("sleep 60 & sleep 60", timeout=0.5)
+    assert rc == 124 and time.monotonic() - t < 10
+
+
+async def test_run_truncation_with_lingering_grandchild():
+    t = time.monotonic()
+    rc, _ = await Conn(local=True).run("sleep 60 & head -c 20000000 /dev/zero", timeout=30)
+    assert rc == C.RC_TRUNCATED and time.monotonic() - t < 10
+
+
+async def test_records_oversized_with_lingering_grandchild():
+    t = time.monotonic()
+    got = [r async for r in Conn(local=True).records("sleep 60 & printf 'ok\\0'; head -c 5000000 /dev/zero | tr '\\0' a")]
+    assert got == ["ok"] and time.monotonic() - t < 10
+
+
+async def test_run_timeout_while_flooding_does_not_hang(monkeypatch):
+    # a paused (buffer-full) pipe never reports EOF to asyncio: reaping must drain it
+    monkeypatch.setattr(C, "MAX_RUN_BYTES", 1 << 40)
+    t = time.monotonic()
+    rc, _ = await Conn(local=True).run("yes", timeout=0.5)
+    assert rc == 124 and time.monotonic() - t < 10

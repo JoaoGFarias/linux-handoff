@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from . import distros
-from .conn import Conn
+from .conn import Conn, _reap
 from .distros import BACKENDS, Config, OSProfile, detect_profile, resolve_profiles
 from .sanitize import clean, safe_name
 
@@ -52,6 +53,7 @@ class Pkg:
     name: str
     kind: str            # repo | aur
     selected: bool = True
+    note: str = ""       # why it is not selected by default (e.g. "conflicts with installed vi")
 
 
 @dataclass
@@ -107,6 +109,150 @@ async def _local(cmd: str) -> str:
                                              stderr=asyncio.subprocess.DEVNULL)
     out, _ = await p.communicate()
     return out.decode(errors="replace")
+
+
+# ---------------------------------------------------------------- conflict detection (pacman)
+CONFLICT_CHUNK = 200            # names per `pacman -Si`
+CONFLICT_MAX_CHUNKS = 100       # hard cap on pacman -Si calls
+CONFLICT_TIMEOUT = 30.0         # seconds per call
+CONFLICT_MAX_BYTES = 8 * 1024 * 1024   # per call output cap
+CONFLICT_TOTAL_BYTES = 32 * 1024 * 1024
+CONFLICT_NOTE_MAX = 80
+CONFLICT_UNAVAILABLE = "conflict check unavailable"
+
+
+async def _local_argv(argv: list[str], timeout: float = CONFLICT_TIMEOUT,
+                      max_bytes: int = CONFLICT_MAX_BYTES) -> Optional[tuple[int, str]]:
+    """Run ``argv`` locally (no shell, LC_ALL=C). -> None when the binary is missing,
+    ``(rc, stdout)`` otherwise; rc 124 on timeout. Output is truncated to ``max_bytes``."""
+    if not argv or shutil.which(argv[0]) is None:
+        return None
+    env = dict(os.environ, LC_ALL="C", LANG="C")
+    try:
+        p = await asyncio.create_subprocess_exec(
+            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL, env=env, start_new_session=True)
+    except OSError:
+        return None
+    buf = bytearray()
+
+    async def pump() -> None:
+        assert p.stdout is not None
+        while True:
+            chunk = await p.stdout.read(65536)
+            if not chunk:
+                return
+            if len(buf) < max_bytes:
+                buf.extend(chunk[:max_bytes - len(buf)])
+
+    try:
+        await asyncio.wait_for(pump(), timeout)
+        rc = await asyncio.wait_for(p.wait(), 5)
+    except (asyncio.TimeoutError, Exception):  # noqa: BLE001 - best effort, never fatal
+        try:
+            await _reap(p)   # kill group, drain the paused pipe, then wait (a flooding child hangs p.wait())
+        except Exception:  # noqa: BLE001
+            pass
+        return 124, bytes(buf).decode(errors="replace")
+    return rc, bytes(buf).decode(errors="replace")
+
+
+def _dep_name(entry: str) -> str:
+    """'foo>=1.2' / 'libx.so=1-64' -> 'foo' / 'libx.so'."""
+    return re.split(r"[<>=:]", entry, maxsplit=1)[0]
+
+
+def parse_pacman_info(out: str, valid: Callable[[str], bool],
+                      limit: int = MAX_LIST) -> dict[str, tuple[set[str], set[str]]]:
+    """Parse ``pacman -Si/-Qi`` text -> {name: (provides, conflicts)}. Only blocks whose ``Name`` is
+    a valid package name are kept; all values are version-stripped and validated (hostile output
+    can only produce bogus *entries*, which the caller intersects with trusted sets)."""
+    res: dict[str, tuple[set[str], set[str]]] = {}
+    for block in re.split(r"\n\s*\n", out.replace("\r", "")):
+        name, prov, conf, cur = "", set(), set(), ""
+        for ln in block.split("\n"):
+            if ln[:1] in (" ", "\t") and cur:
+                val = ln
+            elif " : " in ln:
+                key, val = ln.split(" : ", 1)
+                cur = key.strip()
+            elif ln.rstrip().endswith(" :") and not ln[:1].isspace():
+                cur, val = ln.rstrip()[:-2].strip(), ""
+            else:
+                continue
+            if cur == "Name":
+                name = val.strip()
+            elif cur in ("Provides", "Conflicts With"):
+                tgt = prov if cur == "Provides" else conf
+                for e in val.split():
+                    d = _dep_name(e)
+                    if d and d != "None" and valid(d) and len(tgt) < 4096:
+                        tgt.add(d)
+        if name and valid(name) and name not in res and len(res) < limit:
+            res[name] = (prov, conf)
+    return res
+
+
+def find_conflicts(requested: dict[str, tuple[set[str], set[str]]],
+                   installed: dict[str, tuple[set[str], set[str]]]) -> dict[str, str]:
+    """-> {requested name: installed package it conflicts with}. Pure; only keys of ``requested``
+    are ever returned; installed packages that are themselves requested are exempt."""
+    provided: dict[str, str] = {}
+    for iname, (iprov, _) in installed.items():
+        provided.setdefault(iname, iname)
+        for v in iprov:
+            provided.setdefault(v, iname)
+    out: dict[str, str] = {}
+    for name, (prov, conf) in requested.items():
+        hit = ""
+        for c in sorted(conf):
+            owner = provided.get(c, "")
+            if owner and owner != name and owner not in requested:
+                hit = owner
+                break
+        if not hit:
+            mine = {name} | prov
+            for iname in sorted(installed):
+                if iname not in requested and iname != name and installed[iname][1] & mine:
+                    hit = iname
+                    break
+        if hit:
+            out[name] = hit
+    return out
+
+
+async def detect_conflicts(pkgs: list[Pkg], valid: Callable[[str], bool]) -> Optional[bool]:
+    """Unselect repo packages that conflict with the installed set (pacman only; mutates ``pkgs``).
+    -> True checked, False tried but failed (caller notes it), None pacman missing (silent)."""
+    names = list(dict.fromkeys(p.name for p in pkgs if p.kind == "repo" and valid(p.name)))
+    if not names:
+        return None
+    total = 0
+    reqinfo: dict[str, tuple[set[str], set[str]]] = {}
+    r = await _local_argv(["pacman", "-Qi"])
+    if r is None:
+        return None
+    if r[0] != 0:
+        return False
+    total += len(r[1])
+    installed = parse_pacman_info(r[1], valid)
+    for i in range(0, min(len(names), CONFLICT_CHUNK * CONFLICT_MAX_CHUNKS), CONFLICT_CHUNK):
+        r = await _local_argv(["pacman", "-Si", "--", *names[i:i + CONFLICT_CHUNK]])
+        if r is None:
+            return None
+        total += len(r[1])
+        if r[0] != 0 or total > CONFLICT_TOTAL_BYTES:
+            return False
+        reqinfo.update(parse_pacman_info(r[1], valid))
+    want = set(names)
+    reqinfo = {n: v for n, v in reqinfo.items() if n in want}   # fake blocks never count
+    reqall = {n: reqinfo.get(n, (set(), set())) for n in names}
+    for n, owner in find_conflicts(reqall, installed).items():
+        for p in pkgs:
+            if p.name == n and p.kind == "repo":
+                p.selected = False
+                p.note = clean(f"conflicts with installed {owner}")[:CONFLICT_NOTE_MAX]
+    return True
 
 
 SIZE_SCRIPT = r'''
@@ -305,6 +451,9 @@ async def scan(conn: Conn, report: Report, *, source_os: Optional[str] = None,
                          "matched literally across package managers, so many will be skipped")
         if explicit and not repo_set:
             notes.append(f"could not list {tb.label} repositories on this machine")
+        if tb.id == "pacman" and inv.pkgs:
+            if await detect_conflicts(inv.pkgs, tb.valid_name) is False:
+                notes.append(CONFLICT_UNAVAILABLE)
         inv.pkg_note = "; ".join(notes)
         report("packages", "warn" if notes else "ok",
                f"{len(inv.explicit_raw)} explicit · {len(inv.pkgs)} to install · "

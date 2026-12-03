@@ -1,6 +1,15 @@
 # Sourced by the per-family bootstrap scripts. Not meant to be run directly.
 set -eu
 
+# retry <cmd...>: package mirrors are flaky (404 on a stale index, resets); try up to 4 times.
+retry() {
+  n=1
+  until "$@"; do
+    [ "$n" -ge 4 ] && { echo "giving up after $n attempts: $*" >&2; return 1; }
+    echo "retry $n: $*" >&2; n=$((n + 1)); sleep $((n * 3))
+  done
+}
+
 # The unit tests start a throw-away sshd from /usr/bin/sshd (and skip if it is missing).
 # Most non-Debian distros put it in /usr/sbin, so link it.
 link_sshd() {

@@ -49,6 +49,10 @@ def env(tmp_path, monkeypatch):
         state["ran"].append(cmd)
         return state["local"].get(cmd, "")
     monkeypatch.setattr(I, "_local", fake_local)
+
+    async def no_argv(argv, *a, **k):
+        return None   # never run the real pacman from tests
+    monkeypatch.setattr(I, "_local_argv", no_argv)
     monkeypatch.setattr(I, "_local_os_release", lambda: state["osr"])
     monkeypatch.setattr(I, "_local_cmds", lambda: set(state["cmds"]))
     monkeypatch.setattr(I, "_local_omarchy", lambda: state["om"])

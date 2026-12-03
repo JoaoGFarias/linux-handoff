@@ -50,6 +50,42 @@ _LIVE: set["Conn"] = set()
 _KEY_PREF = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
 
 
+def _kill_group(proc) -> None:
+    """SIGKILL the child's whole process group (it was started with start_new_session).
+
+    Killing only the direct child (`bash -c "a | b"`, or ssh) leaves grandchildren alive holding the
+    stdout pipe; asyncio's proc.wait() then never returns (it waits for the pipes to close), so a
+    hostile/huge output would hang the app. Safe to call after the child exited."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+
+
+async def _reap(proc) -> None:
+    """Kill the child's group, drain what is left on its stdout, then wait.
+
+    Needed because after we stop reading, asyncio's StreamReader leaves the pipe *paused* once its
+    buffer is full; the transport then never sees EOF and proc.wait() hangs forever even though the
+    child is dead (flooding output + timeout/truncation). Draining unpauses it."""
+    _kill_group(proc)
+    if proc.stdout is not None:
+        try:
+            async def drain():
+                while await proc.stdout.read(65536):
+                    pass
+            await asyncio.wait_for(drain(), 5)
+        except Exception:  # noqa: BLE001 - best effort; wait() below is still bounded
+            pass
+    try:
+        await asyncio.wait_for(proc.wait(), 5)
+    except asyncio.TimeoutError:
+        pass
+
+
 def _has_ctrl(s: str) -> bool:
     return any(ord(c) < 32 or ord(c) == 127 or 0x80 <= ord(c) <= 0x9f for c in s)
 
@@ -377,7 +413,8 @@ class Conn:
         """Run cmd; stdout is capped at MAX_RUN_BYTES (rc RC_TRUNCATED, output truncated)."""
         proc = await asyncio.create_subprocess_exec(
             *self._argv(cmd), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
         assert proc.stdout
         chunks: list[bytes] = []
         total = 0
@@ -395,33 +432,33 @@ class Conn:
         try:
             truncated = await asyncio.wait_for(pump(), timeout)
         except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            await _reap(proc)
             return 124, ""
         if truncated:
-            proc.kill()
-        await proc.wait()
+            await _reap(proc)
+        else:
+            await proc.wait()
         out = b"".join(chunks).decode(errors="replace")
         return (RC_TRUNCATED if truncated else (proc.returncode or 0)), out
 
     async def lines(self, cmd: str) -> AsyncIterator[str]:
         proc = await asyncio.create_subprocess_exec(
             *self._argv(cmd), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
         assert proc.stdout
         try:
             async for raw in proc.stdout:
                 yield raw.decode(errors="replace").rstrip("\n")
         finally:
-            if proc.returncode is None:
-                proc.kill()
-            await proc.wait()
+            await _reap(proc)
 
     async def records(self, cmd: str) -> AsyncIterator[str]:
         """NUL-delimited records (a trailing unterminated fragment is dropped)."""
         proc = await asyncio.create_subprocess_exec(
             *self._argv(cmd), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
         assert proc.stdout
         buf = bytearray()
         try:
@@ -439,9 +476,7 @@ class Conn:
                 if len(buf) > MAX_RECORD_BYTES:
                     return  # no legitimate name is this long: hostile/garbled stream, stop reading
         finally:
-            if proc.returncode is None:
-                proc.kill()
-            await proc.wait()
+            await _reap(proc)
 
     # ---- rsync -----------------------------------------------------------
     def rsync_argv(self, remote_path: str, dest: str, *, excludes: list[str],

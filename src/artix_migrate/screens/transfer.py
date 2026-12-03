@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import pty
 import re
 import shutil
 import stat
+import sys
 import subprocess
 import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from rich.text import Text
 from textual import work
@@ -172,6 +177,25 @@ def pick_helper(target: OSProfile) -> str:
     return ""
 
 
+def harden_argv(argv, be) -> list[str]:
+    """Never remove installed packages on the user's behalf.
+
+    pacman: ``--noconfirm`` answers every prompt with its default; the conflict-removal prompt
+    ("Remove X? [y/N]") defaults to N, so a conflict makes the command fail instead of removing
+    something. yay: never ``--noconfirm`` (it would skip PKGBUILD review), but build-file prompts
+    are pre-answered so they do not block; its conflict-removal prompts also default to N, and
+    paru is left fully interactive (same N default). Other backends keep what the backend defines."""
+    a = list(argv)
+    if "--" not in a:
+        return a
+    i = a.index("--")
+    if be.id == "pacman" and a[0] != "yay" and a[0] != "paru" and "--noconfirm" not in a:
+        a[i:i] = ["--noconfirm"]
+    elif a[0] == "yay" and "--answerclean" not in a:
+        a[i:i] = ["--answerclean", "None", "--answerdiff", "None", "--answeredit", "None"]
+    return a
+
+
 def plan_install(pkgs, helper="", target: OSProfile | None = None):
     """-> (cmds, repo_names, foreign_names, skipped_foreign, dropped). Names are validated by the
     target backend before they reach argv; no backend -> no commands."""
@@ -193,11 +217,11 @@ def plan_install(pkgs, helper="", target: OSProfile | None = None):
         (repo if p.kind == "repo" else foreign).append(p.name)
     repo = list(dict.fromkeys(repo))
     foreign = list(dict.fromkeys(foreign))
-    cmds = be.install_argv(repo) if repo else []
+    cmds = [harden_argv(c, be) for c in be.install_argv(repo)] if repo else []
     skipped: list[str] = []
     if foreign:
         if helper:
-            cmds.append([helper, "-S", "--needed", "--", *foreign])
+            cmds.append(harden_argv([helper, "-S", "--needed", "--", *foreign], be))
         else:
             skipped = foreign
     return cmds, repo, foreign, skipped, dropped
@@ -207,6 +231,425 @@ def build_install_cmds(pkgs, have_helper=False, target: OSProfile | None = None)
     """argv lists (no shell). ``have_helper``: False, True (first foreign helper of the backend)
     or the helper's name. Foreign packages need a helper, else they are skipped."""
     return plan_install(pkgs, have_helper, target)[0]
+
+
+# ---------------------------------------------------------------- install run + report
+LOG_CAP = 8 * 1024 * 1024          # bytes written to the per-run log
+PARSE_TAIL = 256 * 1024            # bytes of output (the tail) we parse for failures
+_ANSI_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]|\x1b.")
+_CTL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_N = r"['\"`]?([^\s'\"`:,()\[\]]+)"
+# (regex, group) lines naming a package that could not be found/built/installed
+_NAMED_RES = [re.compile(x, re.I) for x in (
+    r"target not found:\s*" + _N,                    # pacman, yay, paru
+    r"unable to locate package\s+" + _N,             # apt
+    r"no match for argument:\s*" + _N,               # dnf
+    r"package\s+'([^']+)'\s+not found",              # zypper, xbps
+    r"failed to build\s+" + _N,                      # yay / paru
+    r"error making:\s*['\"`]?([^\s'\"`:,()\[\]]+?)(?:-exit\b|\s|$)",   # yay: "error making: NAME-exit status 4"
+    r"packages? failed to build:\s*" + _N,           # paru
+    r"unable to select packages:\s+" + _N,           # apk (same line)
+    r"^\s+" + _N + r"\s+\(no such package\)",        # apk (following lines)
+)]
+_NOT_FOUND_RE = re.compile(r"target not found:\s*" + _N, re.I)
+_PROBLEM_LINE_RE = re.compile(
+    r"are in conflict|breaks dependency|could not resolve|unable to satisfy|nothing provides|"
+    r"conflicts with|failed to commit transaction|unresolvable", re.I)
+_WORD_RE = re.compile(r"[A-Za-z0-9@._+-]+")
+_CONFLICT_RE = re.compile(r"^\W*(\S+) and (\S+) are in conflict", re.I)
+_BREAKS_RE = re.compile(r"removing (\S+) breaks dependency\s+'?([^'\s]+)'?\s+required by\s+(\S+)", re.I)
+_YAY_HDR_RE = re.compile(r"failed to install the following packages", re.I)
+_YAY_ITEM_RE = re.compile(r"^\s*(\S+)\s+-\s+exit status\s+\d+", re.I)
+_VER_RE = re.compile(r"-(?:\d+:)?\d[^\s]*$")
+REASON_CAP = 80
+MAX_EXTRA_RUNS = 40
+
+
+def _base_name(tok: str) -> str:
+    """'pipewire-pulse-1:1.6.12-1' -> 'pipewire-pulse' (display text only)."""
+    return _VER_RE.sub("", tok.strip(".,;:?'\"`()")).strip(".,;:?'\"`()")
+
+
+def _matches_req(tok: str, name: str) -> bool:
+    t = tok.strip(".,;:?'\"`()")
+    return t == name or re.match(re.escape(name) + r"-(?:\d+:)?\d", t) is not None
+
+
+def clean_output(raw: bytes | str) -> str:
+    """Installer output made safe to parse: ANSI/OSC stripped, CR progress redraws become newlines,
+    NUL and other control bytes dropped."""
+    s = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+    s = _ANSI_RE.sub("", s).replace("\r\n", "\n").replace("\r", "\n")
+    return _CTL_RE.sub("", s)
+
+
+def argv_names(argv) -> list[str]:
+    a = list(argv)
+    return a[a.index("--") + 1:] if "--" in a else []
+
+
+def parse_failed_names(output: str, requested) -> tuple[list[str], list[str]]:
+    """-> (failed, not_found), both only names we asked for (parsed text is never trusted beyond
+    that intersection), in request order."""
+    req = list(dict.fromkeys(requested))
+    rs = set(req)
+    text = clean_output(output)
+    hit: set[str] = set()
+    nf: set[str] = set()
+    in_yay = False
+    for line in text.split("\n"):
+        for rx in _NAMED_RES:
+            for m in rx.finditer(line):
+                if m.group(1) in rs:
+                    hit.add(m.group(1))
+        for m in _NOT_FOUND_RE.finditer(line):
+            if m.group(1) in rs:
+                nf.add(m.group(1))
+        if in_yay:
+            m = _YAY_ITEM_RE.match(line)
+            if m and m.group(1) in rs:
+                hit.add(m.group(1))
+            elif line.strip() and not m:
+                in_yay = False
+        if _YAY_HDR_RE.search(line):
+            in_yay = True
+        m = _CONFLICT_RE.match(line)
+        if m:
+            for n in req:
+                if _matches_req(m.group(1), n) or _matches_req(m.group(2), n):
+                    hit.add(n)
+        if "unable to select packages" in line.lower():
+            hit.update(w for w in _WORD_RE.findall(line) if w in rs)
+        if _PROBLEM_LINE_RE.search(line):
+            hit.update(w for w in _WORD_RE.findall(line) if w in rs)
+    hit |= nf
+    return [n for n in req if n in hit], [n for n in req if n in nf]
+
+
+def failure_reasons(output: str, names) -> dict[str, str]:
+    """Short, cleaned, length-capped reason per requested name, from the log text near that name."""
+    text = clean_output(output)
+    lines = text.split("\n")
+    out: dict[str, str] = {}
+    names = list(dict.fromkeys(names))
+    for line in lines:
+        m = _CONFLICT_RE.match(line)
+        if m:
+            a, b = m.group(1), m.group(2)
+            for n in names:
+                if _matches_req(a, n):
+                    out.setdefault(n, "conflicts with " + _base_name(b))
+                elif _matches_req(b, n):
+                    out.setdefault(n, "conflicts with " + _base_name(a))
+        m = _BREAKS_RE.search(line)
+        if m:
+            x, y = _base_name(m.group(1)), _base_name(m.group(3))
+            for n in names:
+                if n == y:
+                    out.setdefault(n, "conflicts with " + x)
+                elif n == x:
+                    out.setdefault(n, "conflicts with " + y)
+    for n in names:
+        if n in out:
+            continue
+        pat = re.compile(r"(?<![A-Za-z0-9@._+-])" + re.escape(n) + r"(?![A-Za-z0-9@._+-])")
+        found = ""
+        for line in lines:
+            if not pat.search(line):
+                continue
+            low = line.lower()
+            if "target not found" in low or "unable to locate" in low or "no match for" in low \
+                    or "not found" in low or "no such package" in low:
+                found = "target not found"
+            elif "error making" in low or "failed to build" in low or "exit status" in low:
+                found = "failed to build"
+            elif _PROBLEM_LINE_RE.search(line):
+                found = clean(line.strip())[:REASON_CAP]
+            if found:
+                break
+        out[n] = found or "see log"
+    return {k: clean(v)[:REASON_CAP] for k, v in out.items()}
+
+
+def state_dir() -> str:
+    base = os.environ.get("XDG_STATE_HOME", "")
+    if not base or not os.path.isabs(base):
+        base = os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "artix-migrate")
+
+
+def open_log() -> tuple[int, str]:
+    """New 0600 log file in a 0700 state dir; never follows symlinks, never reuses a file."""
+    d = state_dir()
+    parent = os.path.dirname(d)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise OSError(f"unsafe log directory: {clean(d)}")
+    os.chmod(d, 0o700)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    for i in range(100):
+        path = os.path.join(d, f"install-{stamp}" + (f"-{i}" if i else "") + ".log")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            continue
+        os.fchmod(fd, 0o600)
+        return fd, path
+    raise OSError("cannot create a unique log file")
+
+
+_ENV_DROP = frozenset({"VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT", "PYTHONHOME", "PYTHONPATH", "PYTHONSAFEPATH",
+                       "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__", "PYTHONPLATLIBDIR"})
+
+
+def _norm(p: str) -> str:
+    return os.path.normpath(p)
+
+
+def installer_env(environ=None, prefix: str | None = None, base_prefix: str | None = None,
+                  executable: str | None = None) -> dict[str, str]:
+    """Environment for installer subprocesses: our own virtualenv must not leak into makepkg/pip/
+    python builds. Drops VIRTUAL_ENV*, UV_*, PYTHON{HOME,PATH,SAFEPATH,...} and conda vars that
+    point at our interpreter, and removes our venv's bin dir (and any ``.venv/bin``) from PATH,
+    keeping the other entries in order. Everything else (TERM, LANG, HOME, DISPLAY, WAYLAND_*,
+    SUDO_*, XDG_* ...) is kept."""
+    env = dict(os.environ if environ is None else environ)
+    prefix = sys.prefix if prefix is None else prefix
+    base_prefix = sys.base_prefix if base_prefix is None else base_prefix
+    executable = sys.executable if executable is None else executable
+    in_venv = _norm(prefix) != _norm(base_prefix)
+    bad: set[str] = set()
+    if in_venv:
+        bad.add(_norm(os.path.join(prefix, "bin")))
+    if env.get("VIRTUAL_ENV"):
+        bad.add(_norm(os.path.join(env["VIRTUAL_ENV"], "bin")))
+    exe_dir = _norm(os.path.dirname(executable)) if executable else ""
+    if exe_dir and (os.path.exists(os.path.join(os.path.dirname(exe_dir), "pyvenv.cfg"))
+                    or (in_venv and exe_dir.startswith(_norm(prefix) + os.sep))):
+        bad.add(exe_dir)
+    conda_ours = bool(env.get("CONDA_PREFIX")) and _norm(env["CONDA_PREFIX"]) in (_norm(prefix), _norm(base_prefix))
+    if conda_ours:
+        bad.add(_norm(os.path.join(env["CONDA_PREFIX"], "bin")))
+    for k in list(env):
+        if k in _ENV_DROP or k.startswith("UV_") or (conda_ours and k.startswith("CONDA_")):
+            del env[k]
+    if "PATH" in env:
+        keep = []
+        for d in env["PATH"].split(os.pathsep):
+            n = _norm(d) if d else ""
+            if d and (n in bad or os.path.basename(os.path.dirname(n)) == ".venv" and os.path.basename(n) == "bin"):
+                continue
+            keep.append(d)
+        env["PATH"] = os.pathsep.join(keep)
+    return env
+
+
+def _run_tee(argv, log_fd: int | None) -> tuple[int, bytes]:
+    """Run argv on a real pty (live output, sudo/helper prompts keep working) and tee the combined
+    output to log_fd (capped). -> (exit code, tail of output)."""
+    tail: deque[bytes] = deque()
+    tail_len = 0
+    written = 0
+
+    def master_read(fd: int) -> bytes:
+        nonlocal tail_len, written
+        data = os.read(fd, 4096)
+        if data:
+            if log_fd is not None and written < LOG_CAP:
+                chunk = data[:LOG_CAP - written]
+                try:
+                    os.write(log_fd, chunk)
+                except OSError:
+                    pass
+                written += len(chunk)
+                if written >= LOG_CAP:
+                    try:
+                        os.write(log_fd, b"\n[log truncated at 8 MB]\n")
+                    except OSError:
+                        pass
+            tail.append(data)
+            tail_len += len(data)
+            while tail_len - len(tail[0]) >= PARSE_TAIL:
+                tail_len -= len(tail.popleft())
+        return data
+
+    child_env = installer_env()
+    exe = shutil.which(argv[0], path=child_env.get("PATH")) if argv else None
+    if exe is None:   # never fork for a missing binary: a failed exec must not leave a Python copy
+        return 127, b""
+    # exec through sh so an exec failure (not executable, bad interpreter) exits 127 in the child
+    # instead of raising inside the forked copy of this process, which pty.spawn would let run on
+    argv = ["/bin/sh", "-c", 'exec "$0" "$@"', exe, *argv[1:]]
+    saved = dict(os.environ)
+    try:
+        # pty.spawn() execs with the process environment: swap in the sanitized one for the fork
+        os.environ.clear()
+        os.environ.update(child_env)
+        try:
+            status = pty.spawn(list(argv), master_read)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        rc = os.waitstatus_to_exitcode(status)
+    except OSError:
+        rc = 127
+    return (rc if rc >= 0 else 128 - rc), b"".join(tail)[-PARSE_TAIL:]
+
+
+def installed_names(be) -> set[str] | None:
+    """Names the target package manager reports installed (backend.installed_cmd, run locally and
+    filtered through the backend name rule); None if it cannot be queried."""
+    try:
+        r = subprocess.run(["sh", "-c", be.installed_cmd], capture_output=True, text=True,
+                           timeout=120, stdin=subprocess.DEVNULL, env=installer_env())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = getattr(r, "stdout", None)
+    if getattr(r, "returncode", 1) != 0 or not isinstance(out, str) or not out.strip():
+        return None
+    return {n for n in out.split("\n") if be.valid_name(n)}
+
+
+@dataclass
+class InstallReport:
+    requested: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    unknown_cmds: list[str] = field(default_factory=list)   # failed commands with no attributable names
+    retried: list[str] = field(default_factory=list)        # names pacman could not find (left out of the retry)
+    reasons: dict[str, str] = field(default_factory=dict)   # failed name -> short reason
+    foreign_failed: list[str] = field(default_factory=list)  # failed names that came from an AUR-style helper
+    log_path: str = ""
+
+    @property
+    def installed(self) -> int:
+        return len(self.requested) - len(self.failed)
+
+    @property
+    def repo_failed(self) -> list[str]:
+        return [n for n in self.failed if n not in self.foreign_failed]
+
+
+def run_install(cmds, be, log_fd: int | None, log_path: str = "", out=print) -> InstallReport:
+    """Run each argv. When one fails, names attributable from its output are set aside, and the
+    rest is bisected (at most MAX_EXTRA_RUNS extra invocations in total, single names are terminal)
+    so every installable package gets installed and only the truly failing ones are reported."""
+    rep = InstallReport(log_path=log_path)
+    extra = 0
+
+    def go(c) -> tuple[int, str]:
+        line = "$ " + " ".join(c)
+        out("\n" + line)
+        if log_fd is not None:
+            try:
+                os.write(log_fd, ("\n" + line + "\n").encode())
+            except OSError:
+                pass
+        rc, tail = _run_tee(c, log_fd)
+        return rc, clean_output(tail)
+
+    def fail(names, text: str, foreign: bool) -> None:
+        r = failure_reasons(text, names)
+        for n in names:
+            if n not in rep.failed:
+                rep.failed.append(n)
+            if rep.reasons.get(n, "see log") == "see log":
+                rep.reasons[n] = r.get(n, "see log")
+            if foreign and n not in rep.foreign_failed:
+                rep.foreign_failed.append(n)
+
+    for c in cmds:
+        names = argv_names(c)
+        if "--" not in c:
+            continue
+        pre = c[:c.index("--") + 1]
+        foreign = c[0] in be.foreign_helpers
+        rep.requested += [n for n in names if n not in rep.requested]
+
+        def solve(chunk: list[str], text: str) -> None:
+            """chunk just failed with output text; resolve every name in it."""
+            nonlocal extra
+            bad, nf = parse_failed_names(text, chunk)
+            if bad:
+                fail(bad, text, foreign)
+                rep.retried += [n for n in nf if n not in rep.retried and be.id == "pacman"]
+            have = installed_names(be)
+            rest = [n for n in chunk if n not in bad and (have is None or n not in have)]
+            if not rest:
+                return
+            if len(rest) == 1 and not bad:
+                fail(rest, text, foreign)
+                return
+            if bad:
+                groups = [rest]
+                out(f"\nRetrying {len(rest)} package(s) without those that failed: {' '.join(bad)}")
+            else:
+                h = len(rest) // 2
+                groups = [rest[:h], rest[h:]]
+                out(f"\nRetrying {len(rest)} packages in 2 groups\u2026")
+            for g in groups:
+                if extra >= MAX_EXTRA_RUNS:
+                    out("\nRetry limit reached; remaining packages are reported as failed.")
+                    have2 = installed_names(be)
+                    fail([n for n in g if have2 is None or n not in have2], "", foreign)
+                    continue
+                extra += 1
+                rc, t = go(pre + g)
+                if rc != 0:
+                    solve(g, t)
+
+        rc, text = go(c)
+        if rc == 0:
+            continue
+        solve(list(names), text)
+    return rep
+
+
+def _failed_with_reasons(rep: InstallReport, names) -> str:
+    return ", ".join(f"{n} ({rep.reasons.get(n, 'see log')})" for n in names)
+
+
+def describe_report(rep: InstallReport) -> str:
+    n = len(rep.requested)
+    parts = [f"Installed {rep.installed} of {n} packages."]
+    rf = rep.repo_failed
+    if rf:
+        parts.append(f"Failed ({len(rf)}): " + _failed_with_reasons(rep, rf) + ".")
+    if rep.foreign_failed:
+        parts.append("AUR build failed: " + ", ".join(rep.foreign_failed) + " - see log.")
+    if rep.unknown_cmds:
+        parts.append("Failed, unknown which: " + ", ".join(rep.unknown_cmds))
+    if rep.log_path and (rep.failed or rep.unknown_cmds):
+        parts.append("\u2014 details in " + rep.log_path)
+    return clean(" ".join(parts))
+
+
+def append_install_notes(app, rep: InstallReport, extra=()) -> None:
+    path = os.path.join(app.staging, "MIGRATION_NOTES.md")
+    L = ["", "## Package install result", "",
+         f"Installed {rep.installed} of {len(rep.requested)} packages."]
+    rf = rep.repo_failed
+    if rf:
+        L += ["", f"Failed ({len(rf)}):", "", *fenced(clean(f"{n}  ({rep.reasons.get(n, 'see log')})") for n in rf)]
+    if rep.foreign_failed:
+        L += ["", "AUR build failed (see the log for the build output):", "",
+              *fenced(clean(f"{n}  ({rep.reasons.get(n, 'see log')})") for n in rep.foreign_failed)]
+    if rep.unknown_cmds:
+        L += ["", "Failed, unknown which packages: " + ", ".join(clean(c) for c in rep.unknown_cmds)]
+    if rep.retried:
+        L += ["", "Not found, left out of an automatic retry:", "", *fenced(map(clean, rep.retried))]
+    L += [f"- {clean(e)}" for e in extra]
+    if rep.log_path:
+        L += ["", f"Log: `{clean(rep.log_path)}`"]
+    os.makedirs(app.staging, mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write("\n".join(L) + "\n")
 
 
 def _fmt_bytes(n: float) -> str:
@@ -725,22 +1168,42 @@ class DoneScreen(Screen):
         helper = pick_helper(tgt)
         cmds, repo, foreign, skipped, dropped = plan_install(pk, helper, tgt)
         failed = []
-        with self.app.suspend():
-            for c in cmds:
-                print("\n$ " + " ".join(c), flush=True)
-                if subprocess.run(c).returncode != 0:
-                    failed.append(c[0] if c[0] != "sudo" else be.label)
-            if skipped:
-                names = "/".join(be.foreign_helpers) or "helper"
-                print(f"\n{names} not found; skipping packages not in the {be.label} repositories: "
-                      + " ".join(skipped))
-                failed.append(f"{be.foreign_helpers[0] if be.foreign_helpers else 'helper'} (missing)")
-            try:
-                input("\nPress Enter to return… ")
-            except EOFError:
-                pass
-        if failed:
-            r.update(mk("[$error]Install finished with problems: $f[/]", f=", ".join(failed)))
+        rep = InstallReport()
+        log_fd, log_path = None, ""
+        try:
+            log_fd, log_path = open_log()
+        except OSError:
+            pass
+        try:
+            with self.app.suspend():
+                rep = run_install(cmds, be, log_fd, log_path)
+                if skipped:
+                    names = "/".join(be.foreign_helpers) or "helper"
+                    print(f"\n{names} not found; skipping packages not in the {be.label} repositories: "
+                          + " ".join(skipped))
+                    failed.append(f"{be.foreign_helpers[0] if be.foreign_helpers else 'helper'} (missing)")
+                    rep.requested += [n for n in skipped if n not in rep.requested]
+                    rep.failed += [n for n in skipped if n not in rep.failed]
+                    for n in skipped:
+                        rep.reasons.setdefault(n, "no AUR helper found" if be.foreign_helpers
+                                               else f"not in the {be.label} repositories")
+                if rep.failed or rep.unknown_cmds:
+                    print("\n" + describe_report(rep))
+                try:
+                    input("\nPress Enter to return… ")
+                except EOFError:
+                    pass
+        finally:
+            if log_fd is not None:
+                os.close(log_fd)
+        try:
+            append_install_notes(self.app, rep, [f"{f}: skipped packages not in the {be.label} repositories"
+                                                 for f in failed])
+        except OSError:
+            pass
+        if rep.failed or rep.unknown_cmds or failed:
+            msg = describe_report(rep) + ("" if not failed else " " + ", ".join(failed))
+            r.update(mk("[$error]$m[/]", m=msg))
         elif be.foreign_helpers:
             r.update(mk(f"[$success]✓ Installed {len(repo)} repo and {len(foreign)} foreign package(s)[/]"))
         else:

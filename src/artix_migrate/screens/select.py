@@ -9,6 +9,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (Button, DataTable, Footer, Label, Select, SelectionList, Static,
                              TabbedContent, TabPane)
@@ -43,10 +44,11 @@ def _item_prompt(it: Item) -> Content:
 
 
 def _pkg_prompt(p: Pkg) -> Content:
+    note = [("  " + _lit(p.note), "dim italic")] if p.note else []
     if p.kind == "repo":
-        return Content.assemble(("[repo]", "b $success"), " ", _lit(p.name))
+        return Content.assemble(("[repo]", "b $success"), " ", _lit(p.name), *note)
     return Content.assemble(("[aur]", "b $secondary"), " ", _lit(p.name),
-                            ("  review PKGBUILD", "b $warning"))
+                            ("  review PKGBUILD", "b $warning"), *note)
 
 
 def _profiles(inv):
@@ -281,12 +283,20 @@ class SelectScreen(Screen):
         self.query_one("#summary", Static).update(Content.from_markup(
             f"[b]{len(items)}[/] items · [b $primary]{human(kb)}[/] to copy · [b]{len(pkgs)}[/] packages"))
         tabs = self.query_one("#tabs", TabbedContent)
-        for g in GROUPS:
-            n = len(self.query_one(f"#sl-{g}", SelectionList).selected)
-            tabs.get_tab(f"tab-{g}").label = f"{LABELS[g]} {n}/{len(inv.by_group(g))}"
-        tabs.get_tab("tab-packages").label = f"Packages {len(pkgs)}/{len(inv.pkgs)}"
-        risky = sum(r.risky for r in inv.repos)
-        tabs.get_tab("tab-git").label = f"Git {risky}!" if risky else "Git"
+        try:
+            for g in GROUPS:
+                n = len(self.query_one(f"#sl-{g}", SelectionList).selected)
+                tabs.get_tab(f"tab-{g}").label = f"{LABELS[g]} {n}/{len(inv.by_group(g))}"
+            tabs.get_tab("tab-packages").label = f"Packages {len(pkgs)}/{len(inv.pkgs)}"
+            risky = sum(r.risky for r in inv.repos)
+            tabs.get_tab("tab-git").label = f"Git {risky}!" if risky else "Git"
+        except NoMatches:   # on a slow machine on_mount can run before the tab strip is built
+            if not getattr(self, "_refresh_retried", False):
+                self._refresh_retried = True
+                self.call_after_refresh(self._refresh)
+                return
+            raise
+        self._refresh_retried = False
 
     # ---- actions ---------------------------------------------------------
     def _focused_list(self) -> SelectionList | None:
@@ -411,8 +421,15 @@ class ReviewModal(ModalScreen):
         detail = f"{nrepo} repo · {naur} AUR" if foreign else f"{nrepo} from repositories"
         lines.append(f"[b]{'packages':<10}[/] {len(pkgs):>4}         [dim]{detail}[/]")
         self.query_one("#summary", Static).update(Content.from_markup("\n".join(lines)))
+        chosen = {p.name for p in pkgs}
+        nleft = sum(1 for p in app.inv.pkgs if p.note and p.name not in chosen)
+        if nleft:
+            lines_left = (f"[dim]{nleft} package{'s' if nleft != 1 else ''} left out: "
+                          "conflict with installed packages[/]")
+        else:
+            lines_left = ""
 
-        warns = []
+        warns = [lines_left] if lines_left else []
         risky = sum(r.risky for r in app.inv.repos)
         if risky:
             warns.append(f"[$warning]▲ {risky} git repo(s) have uncommitted/unpushed work. Commit and "

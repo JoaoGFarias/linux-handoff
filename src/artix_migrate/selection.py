@@ -176,6 +176,8 @@ def apply_selection(inv, sel: Selection | None) -> Applied | None:
         else:
             new += 1
     for p in inv.pkgs:
+        if p.note:
+            continue   # a conflict with an installed package wins over a stale saved tick
         if p.name in sel.seen_pkgs:
             p.selected = p.name in sel.pkgs
     return Applied(sum(i.selected for i in inv.items), sum(p.selected for p in inv.pkgs), new)
