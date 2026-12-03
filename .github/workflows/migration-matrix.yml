@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      combos: ${{ steps.m.outputs.combos }}
     steps:
       - uses: actions/checkout@v4
       # The list of combinations lives in docker/matrix.txt (single place to edit).
@@ -21,8 +22,18 @@ jobs:
           python3 - >> "$GITHUB_OUTPUT" <<'PY'
           import json
           rows = [l.split() for l in open("docker/matrix.txt") if l.strip() and not l.lstrip().startswith("#")]
-          print("matrix=" + json.dumps({"include": [{"source": s, "target": t} for s, t, *_ in rows]}))
+          inc = [{"source": s, "target": t} for s, t, *_ in rows]
+          assert inc, "docker/matrix.txt lists no combinations"
+          print("matrix=" + json.dumps({"include": inc}))
+          print("combos=" + ", ".join(f"{s}->{t}" for s, t, *_ in rows))
           PY
+      - name: self-check (listed combos exist in docker/distros.conf)
+        run: |
+          echo "combos: ${{ steps.m.outputs.combos }}"
+          names=$(awk '!/^[[:space:]]*#/ && NF {print $1}' docker/distros.conf)
+          awk '!/^[[:space:]]*#/ && NF {print $1; print $2}' docker/matrix.txt | sort -u | while read -r n; do
+            echo "$names" | grep -qx "$n" || { echo "unknown distro '$n' in docker/matrix.txt"; exit 1; }
+          done
 
   migrate:
     name: ${{ matrix.source }} -> ${{ matrix.target }}

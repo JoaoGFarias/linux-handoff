@@ -1,7 +1,10 @@
 """Save/restore of the selection through the real screens (demo mode, tmp HOME)."""
+import asyncio
 import os
 
 import pytest
+from textual.css.query import NoMatches
+from textual.worker import WorkerCancelled
 from textual.widgets import Button, Input, SelectionList, Select, Static
 
 from artix_migrate import selection as S
@@ -31,13 +34,42 @@ def inv():
     return i
 
 
+async def wait_for(pilot, cond, what="condition", timeout=30.0):
+    """Poll real state (never a fixed sleep) until cond() is truthy; fail loudly on timeout."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while True:
+        await pilot.pause()
+        try:
+            if cond():
+                return
+        except NoMatches:
+            pass
+        if loop.time() > end:
+            raise AssertionError(f"timed out waiting for {what}")
+        await asyncio.sleep(0.02)
+
+
+def select_ready(app):
+    """A SelectScreen (possibly under a modal) is fully populated: panes mounted, summary rendered."""
+    s = next((x for x in app.screen_stack if isinstance(x, SelectScreen)), None)
+    return s is not None and "items" in str(s.query_one("#summary", Static).render())
+
+
+async def scan_to_select(app, pilot):
+    """Demo flow: click Connect, wait for the scan to land on a populated SelectScreen."""
+    await wait_for(pilot, lambda: app.screen.query_one("#connect"), "connect button")
+    await pilot.click("#connect")
+    await wait_for(pilot, lambda: select_ready(app), "populated SelectScreen")
+
+
 async def to_select(app, pilot, **attrs):
     for k, v in attrs.items():
         setattr(app, k, v)
     app.inv = inv()
     app.prepare_selection()
     await app.push_screen(SelectScreen())
-    await pilot.pause()
+    await wait_for(pilot, lambda: select_ready(app), "populated SelectScreen")
 
 
 def banner(app):
@@ -81,7 +113,14 @@ async def test_start_saves_mode():
         app.screen.query_one("#mode", Select).value = "staging"
         await pilot.pause()
         app.screen.query_one("#start", Button).press()
-        await pilot.pause()
+        await wait_for(pilot, lambda: S.load_selection() and S.load_selection().mode == "staging",
+                       "saved mode")
+        # The transfer worker must not outlive the app (it touches widgets that get torn down).
+        app.workers.cancel_all()
+        try:
+            await app.workers.wait_for_complete()
+        except WorkerCancelled:
+            pass
     assert S.load_selection().mode == "staging"
 
 
@@ -162,31 +201,18 @@ async def test_hostile_names_in_file_not_rendered():
 async def test_full_flow_through_scan(tmp_path):
     app = MigrateApp(demo=True)
     async with app.run_test(size=(140, 50)) as pilot:
-        await pilot.click("#connect")
-        for _ in range(100):
-            await pilot.pause(0.2)
-            if isinstance(app.screen, SelectScreen):
-                break
-        assert isinstance(app.screen, SelectScreen)
-        await pilot.pause(0.3)           # let the screen finish populating before we change the selection
+        await scan_to_select(app, pilot)
         sl = app.screen.query_one("#sl-folders", SelectionList)
         sl.deselect_all()
         sl.select("folders:Documents")
         await pilot.pause()
         assert sl.selected == ["folders:Documents"]
         await pilot.click("#go")
-        for _ in range(50):              # saving happens on Continue: wait for it instead of racing it
-            await pilot.pause(0.1)
-            if os.path.exists(S.default_path()):
-                break
-        assert os.path.exists(S.default_path())
+        await wait_for(pilot, lambda: os.path.exists(S.default_path()), "saved selection file")
+        await wait_for(pilot, lambda: isinstance(app.screen, ReviewModal), "review modal")
     app2 = MigrateApp(demo=True)
     async with app2.run_test(size=(140, 50)) as pilot:
-        await pilot.click("#connect")
-        for _ in range(100):
-            await pilot.pause(0.2)
-            if isinstance(app2.screen, SelectScreen):
-                break
+        await scan_to_select(app2, pilot)
         sl = app2.screen.query_one("#sl-folders", SelectionList)
         assert sl.selected == ["folders:Documents"]
         assert "Restored" in banner(app2)

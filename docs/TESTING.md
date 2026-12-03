@@ -28,7 +28,9 @@ ENGINE=podman scripts/run_unit_in_container.sh debian:stable debian     # ENGINE
 
 `<family>` selects `scripts/bootstrap/<family>.sh` (arch, debian, fedora, opensuse, alpine, void), which installs
 OpenSSH server+client, rsync, python3, git, curl and uv. CI runs the same scripts inside the container images listed
-in `.github/workflows/distro-matrix.yml`. You can also run a bootstrap script by hand on a real machine or VM
+in `.github/workflows/distro-matrix.yml` (most as a GitHub `container:` job; openSUSE Leap 15.6 via a plain
+`docker run` of this same script, because `opensuse/tumbleweed` has no `sh` for `container:` jobs and its mirrors
+404 on stale indexes, and Leap 16.x repos were internally inconsistent when tried). You can also run a bootstrap script by hand on a real machine or VM
 (as root): `sh scripts/bootstrap/fedora.sh`.
 
 ## Migration matrix (any source/target pair)
@@ -51,11 +53,16 @@ ubuntu, fedora, opensuse, alpine, void. What happens:
    Without that variable the integration tests are skipped, so a normal `pytest` run is unaffected.
 4. Remove the container, network and temp files (images are kept for reuse unless `CLEAN_IMAGES=1`).
 
-Today the assertions in `tests/integration/test_transfer_matrix.py` use only existing APIs (`Conn.connect/run/records`,
-`Conn.rsync_argv`): files arrive intact, hostile names neither escape the destination nor get executed, escaping
-symlinks are dropped, `--ignore-existing` keeps local edits, and an interrupted transfer resumes. The distro-aware
-scan assertions (os-release detection, profile resolution, package list read by the right backend) are placeholders
-in `tests/integration/test_scan_matrix.py` and are skipped until that API lands.
+`tests/integration/test_transfer_matrix.py` (`Conn.connect/run/records`, `Conn.rsync_argv`): files arrive intact,
+hostile names neither escape the destination nor get executed, escaping symlinks are dropped, `--ignore-existing`
+keeps local edits, and an interrupted transfer resumes. `tests/integration/test_scan_matrix.py` runs the real
+`inventory.scan` against the source container: os-release ID, resolved source profile (artix is simulated), the
+explicit package list read by the source's own backend equals `/opt/fixture/expected-packages.txt`, and the
+cross-family note is present when the families differ (skipped for same-family pairs). The local (target) side is
+pinned to a fake Arch host by `tests/conftest.py`, so scan assertions are about the source only.
+
+`tests/conftest.py` redirects HOME/XDG_* per test, so the harness cannot rely on `~/.ssh/known_hosts`: it passes
+`ARTIX_MIGRATE_KNOWN_HOSTS` (a file outside HOME) and the `conn` fixture installs it at `conn.known_hosts_path()`.
 
 Artix: there is no official Artix container image, so `artix` is **simulated**: an Arch image whose `os-release`
 says `ID=artix` plus OpenRC-style markers. It exercises the code paths, not a real Artix/OpenRC system, and must

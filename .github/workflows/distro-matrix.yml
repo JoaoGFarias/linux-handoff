@@ -22,7 +22,6 @@ jobs:
           - { image: "debian:stable", family: debian }
           - { image: "ubuntu:24.04", family: debian }
           - { image: "fedora:latest", family: fedora }
-          - { image: "opensuse/tumbleweed:latest", family: opensuse }
           - { image: "alpine:latest", family: alpine }
           - { image: "ghcr.io/void-linux/void-glibc:latest", family: void }
     container:
@@ -56,3 +55,22 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           uv sync
           uv run pytest -q
+
+  # Images whose minimal userland cannot serve as a GitHub `container:` job (no sh/node, flaky mirrors:
+  # opensuse/tumbleweed failed with "exec: sh: executable file not found"): run them with plain `docker run`
+  # from the host runner instead, via the same script developers use locally.
+  unit-run:
+    name: ${{ matrix.image }} (docker run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "opensuse/leap:15.6", family: opensuse }
+    steps:
+      - uses: actions/checkout@v4
+      - name: unit suite in the container
+        env:
+          ENGINE: docker
+        run: scripts/run_unit_in_container.sh "${{ matrix.image }}" "${{ matrix.family }}"

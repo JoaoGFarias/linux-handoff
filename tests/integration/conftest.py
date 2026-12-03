@@ -1,17 +1,19 @@
 """Fixtures for the cross-distro migration tests (run by scripts/migration_matrix.sh).
 
 Everything here is skipped unless ARTIX_MIGRATE_INTEGRATION=1, so a plain `pytest` run is unaffected.
-The harness provides: ARTIX_MIGRATE_SOURCE_HOST / _USER / _KEY (and optionally _PORT), a known_hosts entry in
-~/.ssh/known_hosts, and the *_DISTRO / SIMULATED labels.
+The harness provides: ARTIX_MIGRATE_SOURCE_HOST / _USER / _KEY (and optionally _PORT), ARTIX_MIGRATE_KNOWN_HOSTS
+(a known_hosts file OUTSIDE $HOME, because tests/conftest.py redirects HOME per test), and the *_DISTRO / SIMULATED
+labels. The `conn` fixture installs that file at conn.known_hosts_path() after the redirect.
 """
 from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 
 import pytest
 
-from artix_migrate.conn import Conn, ConnError
+from artix_migrate.conn import Conn, ConnError, known_hosts_path
 
 ENABLED = os.environ.get("ARTIX_MIGRATE_INTEGRATION") == "1"
 skip_unless_integration = pytest.mark.skipif(
@@ -34,6 +36,11 @@ def labels():
 
 @pytest.fixture
 async def conn():
+    kh = _env("KNOWN_HOSTS")
+    dest = known_hosts_path()               # evaluated now: HOME is already the per-test fake home
+    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+    shutil.copyfile(kh, dest)
+    os.chmod(dest, 0o600)
     c = Conn(host=_env("SOURCE_HOST"), user=_env("SOURCE_USER", "alice"), port=int(_env("SOURCE_PORT", "22")),
              extra_ssh_opts=["-i", _env("SOURCE_KEY"), "-o", "IdentitiesOnly=yes"])
     err = None

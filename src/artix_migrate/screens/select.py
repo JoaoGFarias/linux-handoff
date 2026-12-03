@@ -9,6 +9,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
+from textual.message import Message
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (Button, DataTable, Footer, Label, Select, SelectionList, Static,
@@ -62,6 +63,16 @@ def _managed_phrase(inv) -> str:
     return tgt.managed_note if tgt is not None and tgt.managed_config else ""
 
 
+class _Tabs(TabbedContent):
+    """TabbedContent that announces when all of its panes are mounted."""
+
+    class Ready(Message):
+        pass
+
+    def on_mount(self) -> None:
+        self.post_message(self.Ready())
+
+
 class SelectScreen(Screen):
     BINDINGS = [
         Binding("ctrl+n", "continue", "Continue"),
@@ -106,7 +117,7 @@ class SelectScreen(Screen):
         note = _lit(getattr(inv, "pkg_note", "") or "")
         yield Static(Content(note), id="pkgnote", classes="" if note else "-empty")
         with Vertical(id="body"):
-            with TabbedContent(id="tabs"):
+            with _Tabs(id="tabs"):
                 for tid, label in TABS:
                     with TabPane(label, id=f"tab-{tid}"):
                         yield from self._pane(tid)
@@ -226,7 +237,19 @@ class SelectScreen(Screen):
         return Content("\n").join(out) if out else Content.styled("none detected", "dim")
 
     # ---- lifecycle -------------------------------------------------------
-    def on_mount(self) -> None:
+    @on(_Tabs.Ready)
+    def _tabs_ready(self, ev: _Tabs.Ready) -> None:
+        """Populate once every pane exists.
+
+        TabbedContent composes its TabPane children itself, *after* the screen's own Mount
+        event, so Screen.on_mount can run before `#repos` / `#sl-*` are in the DOM (seen on
+        slow 1-2 CPU runners). `_Tabs` posts Ready from its own Mount, which only fires once
+        all descendants are mounted.
+        """
+        ev.stop()
+        self._populate()
+
+    def _populate(self) -> None:
         app = self.app
         if app.resume and app.restored is not None:
             app.resume = False
@@ -290,13 +313,8 @@ class SelectScreen(Screen):
             tabs.get_tab("tab-packages").label = f"Packages {len(pkgs)}/{len(inv.pkgs)}"
             risky = sum(r.risky for r in inv.repos)
             tabs.get_tab("tab-git").label = f"Git {risky}!" if risky else "Git"
-        except NoMatches:   # on a slow machine on_mount can run before the tab strip is built
-            if not getattr(self, "_refresh_retried", False):
-                self._refresh_retried = True
-                self.call_after_refresh(self._refresh)
-                return
-            raise
-        self._refresh_retried = False
+        except NoMatches:   # tab strip not built yet: _Tabs.Ready triggers _populate -> _refresh
+            return
 
     # ---- actions ---------------------------------------------------------
     def _focused_list(self) -> SelectionList | None:
