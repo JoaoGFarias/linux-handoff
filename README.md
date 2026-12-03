@@ -1,8 +1,10 @@
 # artix-migrate
 
-An interactive terminal UI that moves your stuff from an **old Arch-family laptop** (Artix, Arch, Manjaro, EndeavourOS…)
-to a **new one** over SSH + rsync, with guard rails. Built for the "I just installed a fresh system and want my old one back"
-moment, and tested mostly against Artix → [Omarchy](https://omarchy.org), but nothing in it is tied to either.
+An interactive terminal UI that moves your stuff from an **old Linux laptop** to the **machine you are sitting at** over
+SSH + rsync, with guard rails: your home directory (folders, dotfiles, configs, keys) and the list of packages you installed.
+Built for the "I just installed a fresh system and want my old one back" moment. The old and new systems can be different
+distributions (for example Debian → Fedora, Ubuntu → Arch, Artix → [Omarchy](https://omarchy.org)); both are detected
+automatically and can be overridden.
 
 > **Status: early / pre-1.0.** Tested heavily against hostile inputs and a real local `sshd`, but not yet widely used.
 > Run it with `--dry-run` first, and keep the old laptop untouched until you've lived on the new one for a while.
@@ -13,19 +15,25 @@ moment, and tested mostly against Artix → [Omarchy](https://omarchy.org), but 
    confirm it *before* a password is ever sent. One multiplexed SSH connection is reused for everything (password is typed once).
 2. **Scan** the old machine: system info, explicitly installed packages, enabled services, git repos, folder sizes.
 3. **Choose** what to move, in tabs: folders, dotfiles, `~/.config`, app data, keys/secrets, packages, and a git-safety report
-   (uncommitted work, unpushed commits, repos with no remote). Things that already exist here, or are managed by Omarchy, start unticked.
+   (uncommitted work, unpushed commits, repos with no remote). Things that already exist here, or that the new system provisions
+   itself (e.g. Omarchy-managed configs), start unticked.
 4. **Review** and pick where files go: *smart* (folders & keys in place, configs to a staging dir), *staging only*, or *in place*.
    Existing files are never overwritten.
 5. **Transfer** with live progress, then get `MIGRATION_NOTES.md` (package lists, services to port to systemd, risky repos, failures)
-   and an optional one-key package install (`pacman` + `yay`).
+   and an optional one-key package install using the *new* machine's package manager.
 
-It follows your live Omarchy theme colours if present, otherwise a dark default.
+The TUI follows your live Omarchy theme colours if present, otherwise a dark default.
 
 **GnuPG:** `common.conf` stays on the old laptop. If it enables `use-keyboxd`, only that line is written here, unless this machine already has its own keyring. The keys listed on both machines are then compared, and a missing key marks the item as failed. This check applies when `.gnupg` is placed in your home, not when it is staged.
 
 ## Install & run
 
-Requires Python ≥ 3.13, `rsync` ≥ 3.2.5 and `ssh` on **both** machines, and an SSH server running on the old laptop.
+Requirements:
+
+- **Old laptop (source):** an SSH server, `rsync`, and a POSIX shell. No Python needed there.
+- **This machine (target):** Python ≥ 3.13 (with [uv](https://docs.astral.sh/uv/)), `ssh`, `rsync` ≥ 3.2.5, and `sudo` for the
+  optional package install.
+- Both machines on the same network.
 
 ```sh
 git clone <this repo> && cd artix-migrate
@@ -33,10 +41,63 @@ uv run artix-migrate --dry-run          # nothing is copied; see what would happ
 uv run artix-migrate                    # the real thing
 uv run artix-migrate --demo             # try the UI using THIS machine as the "old laptop" (no SSH)
 uv run artix-migrate --staging ~/old-laptop
+uv run artix-migrate --list-os          # supported OS profiles
+uv run artix-migrate --source-os debian --target-os fedora
 ```
 
-On the old laptop: `sudo rc-service sshd start` (OpenRC) or `sudo sv up sshd` (runit) or `sudo systemctl start sshd`.
-Both machines must be on the same network.
+On the old laptop make sure sshd is running, e.g. `sudo systemctl start sshd`, `sudo rc-service sshd start` (OpenRC) or
+`sudo sv up sshd` (runit).
+
+## Supported systems
+
+Package migration is done per package manager: **pacman** (Arch, Artix, Manjaro, EndeavourOS, CachyOS, Omarchy), **apt**
+(Debian, Ubuntu, Linux Mint, Pop!_OS), **dnf** (Fedora, RHEL family), **zypper** (openSUSE), **apk** (Alpine) and **xbps**
+(Void). Any other system works in *files only* mode (the `generic` profile): your home directory is copied, packages are not.
+Run `artix-migrate --list-os` for the exact list. Package names are not translated between distributions; only packages
+that exist under the same name in the new system's repositories are offered.
+
+<!-- MATRIX:START -->
+<!-- MATRIX:END -->
+
+### OS selection and config file
+
+Both systems are detected automatically (`/etc/os-release` on the old laptop, this machine's own for the target). Override with:
+
+| Flag | Meaning |
+|---|---|
+| `--source-os ID` | OS of the old laptop: a profile id, or `auto` |
+| `--target-os ID` | OS of this machine: a profile id, or `auto` |
+| `--config PATH` | config file (default `~/.config/artix-migrate/config.toml`, honours `$XDG_CONFIG_HOME`) |
+| `--list-os` | print the supported profile ids (including custom ones) and exit |
+
+The Connect screen has the same two choices ("Source OS" / "Target OS"). Precedence: command line, then the config file,
+then auto-detection. An unknown id exits with status 2 and lists the valid ones; a broken config file prints a one-line error
+and exits with status 2.
+
+`config.toml` (every part is optional; unknown keys are rejected):
+
+```toml
+[source]
+os = "debian"          # or "auto"
+
+[target]
+os = "fedora"
+
+# Custom profile, selectable by id everywhere above
+[[profile]]
+id = "mydistro"                    # [a-z0-9_-], up to 32 characters
+name = "My Distro"
+backend = "apt"                    # pacman | apt | dnf | zypper | apk | xbps; omit for files only
+family = "debian"                  # optional; defaults from the backend
+init = "systemd"                   # informational
+managed_config = ["mydesktop"]     # ~/.config entries the distro provisions itself (start unticked)
+managed_label = "managed by MyDistro"
+reinstall = [".mytoolchain"]       # extra $HOME dirs better reinstalled than copied
+extra_system_re = "^(mydistro-)"   # extra packages never carried across (simple regex)
+```
+
+The config file is size-capped and strictly validated; regexes are restricted (no backreferences or lookarounds, no nested
+repetition).
 
 ## Security model
 
@@ -50,7 +111,8 @@ The old laptop is treated as **untrusted**: it may be compromised, and file name
   never in argv or the environment; cleaned on exit, failure, SIGTERM and SIGHUP.
 - Remote names are validated (no `/`, `..`, control chars, newlines) and every destination is re-checked to stay inside the
   staging dir or `$HOME`. Remote rsync wildcards are escaped. Symlinks, devices and setuid bits are not copied.
-- Package names are validated and always passed after `--`; AUR packages are never preselected.
+- Package names are validated per package manager and always passed after `--`; non-repository (e.g. AUR) packages are never preselected.
+  OS identification text from the old laptop is parsed defensively, and the config file is validated like any other input.
 - Everything shown on screen is sanitised (no terminal escape / markup injection).
 - Executable config that could run code later (`~/.ssh/config`, `authorized_keys`, `rc`, `gpg-agent.conf`, password-store hooks…)
   is **not** copied in place, and is listed in the notes for manual review.
@@ -60,9 +122,11 @@ What it can't protect against: a malicious *rsync sender protocol* implementatio
 
 ## Scope and limits
 
-- **Arch-family first.** The package step uses `pacman`/`yay`; Artix-specific packages (`*-openrc`, `*-runit`, `elogind`…) are skipped.
-  Adding `apt`/`dnf` would mean a small package-manager adapter. PRs welcome.
-- Services are **listed, not ported**: you'll translate OpenRC/runit services to systemd by hand (the notes tell you which).
+- **Packages are matched by name.** The package step only offers packages that exist, under the same name, in the new system's
+  repositories; system/base packages (kernel, bootloader, init, firmware, distro metapackages) are skipped. Across distribution
+  families many names differ, so expect to install some things by hand.
+- Packages from outside the official repositories (for example the AUR on Arch-family systems) are never preselected.
+- Services are **listed, not ported**: translate them to the new system's init by hand (the notes tell you which).
 - Re-running the same selection resumes an interrupted transfer (rsync `--partial`; unchanged files are skipped).
 - Toolchains (`~/.cargo`, `~/.nvm`, venvs…) default to *unticked*: reinstall them rather than copy.
 

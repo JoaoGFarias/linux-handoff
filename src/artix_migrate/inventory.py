@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
+import shutil
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Optional
 
+from . import distros
 from .conn import Conn
-from .sanitize import clean, safe_name, safe_pkg
+from .distros import BACKENDS, Config, OSProfile, detect_profile, resolve_profiles
+from .sanitize import clean, safe_name
 
 MAX_LIST = 20000
 MAX_ITEMS = 50000
@@ -17,24 +19,17 @@ MAX_NAME = 255
 
 GROUPS = ("folders", "dotfiles", "config", "appdata", "secrets")
 
-# Things that are better reinstalled than copied (toolchains, caches).
-REINSTALL = {".cargo", ".rustup", ".nvm", ".npm", ".pyenv", ".gradle", ".m2", ".bun",
-             ".deno", ".rbenv", ".gem", ".sdkman", ".yarn", ".pnpm-store", ".java",
-             ".nuget", ".dotnet", ".conda", ".virtualenvs", ".wine"}
+# Backwards-compatible aliases: the real data lives in distros.py (per OS profile).
+REINSTALL = distros.DEFAULT_REINSTALL
 SECRETS = {".ssh", ".gnupg", ".password-store"}
 SKIP_TOP = {".cache", ".local", ".config", ".Trash", ".xsession-errors", ".ICEauthority",
             ".Xauthority", ".xinitrc", ".xprofile", ".bash_history", ".zsh_history"}
-OMARCHY_CONFIG = {"hypr", "omarchy", "uwsm", "waybar", "walker", "mako", "swayosd", "elephant",
-                  "alacritty", "kitty", "ghostty", "foot", "btop", "fastfetch", "lazygit",
-                  "systemd", "environment.d", "xdg-desktop-portal", "chromium", "brave",
-                  "gtk-3.0", "gtk-4.0", "fontconfig", "Typora", "imv", "mpv", "starship.toml"}
+OMARCHY_CONFIG = distros.OMARCHY_CONFIG  # alias, see above
 # Browser / app caches that bloat but aren't worth the transfer.
 EXCLUDES = ["node_modules", ".venv", "venv", "__pycache__", "*.pyc", "target/debug",
             "target/release", ".next", ".cache", "*.tmp", ".Trash*"]
 
-ARTIX_RE = re.compile(r"(-(openrc|runit|s6|dinit|suite66)$)|^(artix-|elogind|openrc$|runit$|s6|dinit$|66$|"
-                      r"linux(-lts|-zen|-hardened)?(-headers)?$|linux-firmware|base$|base-devel$|grub$|"
-                      r"efibootmgr$|os-prober$|(intel|amd)-ucode$|networkmanager$|connman$)")
+ARTIX_RE = distros.BACKENDS["pacman"].system_re  # alias; per-profile rules via OSProfile.is_system
 
 
 @dataclass
@@ -79,6 +74,9 @@ class Inventory:
     distro: str = ""
     kernel: str = ""
     init: str = ""
+    source: OSProfile = field(default_factory=lambda: distros.get_profile("generic"))
+    target: OSProfile = field(default_factory=lambda: distros.get_profile("generic"))
+    pkg_note: str = ""       # why packages are not (fully) migrated / cross-distro warning
     items: list[Item] = field(default_factory=list)
     pkgs: list[Pkg] = field(default_factory=list)
     pkgs_installed: int = 0
@@ -141,6 +139,7 @@ SERVICES_SCRIPT = r'''
 echo "## openrc"; rc-update show 2>/dev/null | awk '{print $1}'
 echo "## runit"; ls /etc/runit/runsvdir/current /var/service 2>/dev/null
 echo "## s6/66"; 66-enable -h >/dev/null 2>&1 && 66-inservice -l 2>/dev/null
+echo "## dinit"; ls /etc/dinit.d/boot.d 2>/dev/null
 echo "## systemd"; systemctl list-unit-files --state=enabled --no-legend 2>/dev/null | awk '{print $1}'
 '''
 
@@ -157,15 +156,29 @@ def parse_repo_line(line: str) -> Repo | None:
 
 
 def classify_packages(explicit: list[str], foreign: list[str], repo_set: set[str],
-                      have: set[str]) -> tuple[list[Pkg], int, list[str]]:
+                      have: set[str], source: Optional[OSProfile] = None,
+                      target: Optional[OSProfile] = None, *,
+                      allow_foreign: Optional[bool] = None) -> tuple[list[Pkg], int, list[str]]:
     """-> (pkgs to install, already-installed count, skipped names). Names come from the
-    untrusted laptop: anything that is not a plain package name is skipped, never passed on."""
+    untrusted laptop: anything that is not a valid TARGET package name is skipped, never passed on.
+    A name that either profile calls system-level is skipped. ``source``/``target`` default to the
+    pacman rules (the historic behaviour). Foreign (AUR-style) packages need ``allow_foreign``
+    (default: the target backend has foreign helpers)."""
+    tb = target.backend if target is not None and target.backend else BACKENDS["pacman"]
+    if allow_foreign is None:
+        allow_foreign = bool(tb.foreign_helpers)
+
+    def is_system(n: str) -> bool:
+        return (source.is_system(n) if source is not None else False) or \
+               (target.is_system(n) if target is not None else False) or \
+               (source is None and target is None and tb.is_system(n))
+
     pkgs: list[Pkg] = []
     skipped: list[str] = []
     installed = 0
     fset = set(foreign)
     for name in explicit:
-        if not safe_pkg(name):
+        if not tb.valid_name(name):
             if len(skipped) < MAX_LIST:
                 skipped.append(clean(name)[:MAX_NAME])
             continue
@@ -173,11 +186,14 @@ def classify_packages(explicit: list[str], foreign: list[str], repo_set: set[str
             break
         if name in have:
             installed += 1
-        elif ARTIX_RE.search(name):
+        elif is_system(name):
             if len(skipped) < MAX_LIST:
                 skipped.append(name)
         elif name in fset:
-            pkgs.append(Pkg(name, "aur", selected=False))
+            if allow_foreign:
+                pkgs.append(Pkg(name, "aur", selected=False))
+            elif len(skipped) < MAX_LIST:
+                skipped.append(f"{name} (foreign: target has no AUR-style helper)")
         elif name in repo_set:
             pkgs.append(Pkg(name, "repo"))
         elif len(skipped) < MAX_LIST:
@@ -185,33 +201,114 @@ def classify_packages(explicit: list[str], foreign: list[str], repo_set: set[str
     return pkgs, installed, skipped
 
 
-async def scan(conn: Conn, report: Report) -> Inventory:
+# ---------------------------------------------------------------- OS / init detection
+_INIT_COMM = {"systemd": "systemd", "openrc-init": "openrc", "runit": "runit", "runit-init": "runit",
+              "s6-svscan": "s6", "s6-linux-init": "s6", "dinit": "dinit"}
+_INIT_TOKENS = ("openrc", "runit", "s6", "dinit", "66")
+OSREL_CMD = "cat /etc/os-release 2>/dev/null || cat /usr/lib/os-release 2>/dev/null"
+_ALL_BINARIES = tuple(dict.fromkeys(b for be in BACKENDS.values() for b in be.binaries))
+BINARIES_CMD = "command -v " + " ".join(_ALL_BINARIES) + " 2>/dev/null"
+INIT_PROBE_CMD = (
+    "[ -d /etc/runit ] || [ -d /run/runit ] && echo runit; "
+    "ls -d /etc/s6* /run/s6* 2>/dev/null | head -n1 | grep -q . && echo s6; "
+    "[ -d /etc/dinit.d ] && echo dinit; [ -d /etc/66 ] && echo 66; true")
+
+
+def parse_binaries(out: str) -> set[str]:
+    """`command -v` output -> known package-manager binary names (basenames, whitelisted)."""
+    names = {ln.strip().rsplit("/", 1)[-1] for ln in out.splitlines()[:64]}
+    return names & set(_ALL_BINARIES)
+
+
+def _local_os_release() -> str:
+    for p in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            with open(p, "rb") as f:
+                return f.read(distros.MAX_OSREL_BYTES).decode(errors="replace")
+        except OSError:
+            continue
+    return ""
+
+
+def _local_cmds() -> set[str]:
+    return {b for b in _ALL_BINARIES if shutil.which(b)}
+
+
+def _local_omarchy() -> bool:
+    home = os.path.expanduser("~")
+    return any(os.path.exists(p) for p in (
+        os.path.join(home, ".config", "omarchy"), "/usr/share/omarchy",
+        os.path.join(home, ".local", "share", "omarchy")))
+
+
+async def _detect_init(conn: Conn, comm: str) -> str:
+    comm = comm.strip()
+    if comm in _INIT_COMM:
+        return _INIT_COMM[comm]
+    if (await conn.run("command -v rc-service"))[0] == 0:
+        return "openrc"
+    _, probe = await conn.run(INIT_PROBE_CMD)
+    toks = [t.strip() for t in probe.splitlines()[:8]]
+    for t in _INIT_TOKENS:
+        if t in toks:
+            return t
+    return comm or "unknown"
+
+
+async def scan(conn: Conn, report: Report, *, source_os: Optional[str] = None,
+               target_os: Optional[str] = None, config: Optional[Config] = None) -> Inventory:
     inv = Inventory()
     local_home = os.path.expanduser("~")
 
     report("system", "run", "")
     rc, out = await conn.run(
-        'printf "%s\\n" "$HOME" "$(hostname)" "$(. /etc/os-release; echo $PRETTY_NAME)" '
+        'printf "%s\\n" "$HOME" "$(hostname)" "$(uname -o 2>/dev/null)" '
         '"$(uname -r)" "$(ps -p1 -o comm=)"')
     parts = out.split("\n") + [""] * 5
     inv.home, inv.hostname, inv.distro, inv.kernel, init = (clean(x) for x in parts[:5])
-    inv.init = "systemd" if init.strip() == "systemd" else (
-        "openrc" if (await conn.run("command -v rc-service"))[0] == 0 else init.strip() or "unknown")
-    report("system", "ok", f"{inv.hostname} · {inv.distro} · {inv.init}")
+    _, osrel = await conn.run(OSREL_CMD)
+    _, bins = await conn.run(BINARIES_CMD)
+    info = distros.parse_os_release(osrel)
+    inv.distro = info.get("PRETTY_NAME") or info.get("NAME") or inv.distro
+    inv.init = await _detect_init(conn, init)
+    det_src = detect_profile(osrel, parse_binaries(bins))
+    det_tgt = detect_profile(_local_os_release(), _local_cmds(), omarchy=_local_omarchy())
+    inv.source, inv.target = resolve_profiles(source_os, target_os, config or Config(),
+                                              det_src, det_tgt)
+    report("system", "ok", f"{inv.hostname} · {inv.distro} · {inv.init} "
+                           f"({inv.source.name} -> {inv.target.name})")
 
-    # Package lists + local comparison, concurrently.
     report("packages", "run", "")
-    (_, exp), (_, foreign), repo_names, installed = await asyncio.gather(
-        conn.run("pacman -Qqe"), conn.run("pacman -Qqm"),
-        _local("pacman -Slq"), _local("pacman -Qq"))
-    repo_set, have = set(repo_names.split()), set(installed.split())
-    explicit, foreign = exp.split(), foreign.split()
-    inv.explicit_raw = [n for n in explicit if safe_pkg(n)][:MAX_LIST]
-    inv.foreign_raw = [n for n in foreign if safe_pkg(n)][:MAX_LIST]
-    explicit, foreign = explicit[:4 * MAX_LIST], foreign[:4 * MAX_LIST]
-    inv.pkgs, inv.pkgs_installed, inv.pkgs_skipped = classify_packages(explicit, foreign, repo_set, have)
-    report("packages", "ok", f"{len(inv.explicit_raw)} explicit · {len(inv.pkgs)} to install · "
-                             f"{inv.pkgs_installed} already here")
+    sb, tb = inv.source.backend, inv.target.backend
+    if sb is None or tb is None:
+        side = "source" if sb is None else "target"
+        osn = (inv.source if sb is None else inv.target).name
+        inv.pkg_note = f"files only: {side} OS ({osn}) has no supported package manager"
+        report("packages", "ok", inv.pkg_note)
+    else:
+        async def _none() -> tuple[int, str]:
+            return 0, ""
+        (_, exp), (_, foreign), repo_names, installed = await asyncio.gather(
+            conn.run(sb.explicit_cmd), conn.run(sb.foreign_cmd) if sb.foreign_cmd else _none(),
+            _local(tb.available_cmd), _local(tb.installed_cmd))
+        repo_set, have = set(repo_names.split()), set(installed.split())
+        explicit, foreign = exp.split(), foreign.split()
+        ok = lambda n: sb.valid_name(n) or tb.valid_name(n)  # noqa: E731 - never reaches a shell
+        inv.explicit_raw = [n for n in explicit if ok(n)][:MAX_LIST]
+        inv.foreign_raw = [n for n in foreign if ok(n)][:MAX_LIST]
+        explicit, foreign = explicit[:4 * MAX_LIST], foreign[:4 * MAX_LIST]
+        inv.pkgs, inv.pkgs_installed, inv.pkgs_skipped = classify_packages(
+            explicit, foreign, repo_set, have, inv.source, inv.target)
+        notes = []
+        if inv.source.family != inv.target.family:
+            notes.append(f"cross-distro ({inv.source.name} -> {inv.target.name}): package names were "
+                         "matched literally across package managers, so many will be skipped")
+        if explicit and not repo_set:
+            notes.append(f"could not list {tb.label} repositories on this machine")
+        inv.pkg_note = "; ".join(notes)
+        report("packages", "warn" if notes else "ok",
+               f"{len(inv.explicit_raw)} explicit · {len(inv.pkgs)} to install · "
+               f"{inv.pkgs_installed} already here")
 
     report("services", "run", "")
     _, svc = await conn.run(SERVICES_SCRIPT)
@@ -249,8 +346,8 @@ async def scan(conn: Conn, report: Report) -> Inventory:
                 g_, sel, note = "secrets", True, "keys & credentials"
             elif name.startswith("."):
                 g_, sel, note = "dotfiles", True, ""
-                if name in REINSTALL:
-                    sel, note = False, "reinstall instead (mise/pacman)"
+                if name in inv.target.reinstall:
+                    sel, note = False, "reinstall instead (package manager)"
             else:
                 g_, sel, note = "folders", True, ""
                 if name in ("Downloads", "snap"):
@@ -260,8 +357,8 @@ async def scan(conn: Conn, report: Report) -> Inventory:
                 sel, note = False, "already exists here"
         elif tag == "C":
             g_, path, sel, note = "config", f"{inv.home}/.config/{name}", True, ""
-            if name in OMARCHY_CONFIG:
-                sel, note = False, "managed by Omarchy"
+            if name in inv.target.managed_config:
+                sel, note = False, inv.target.managed_note
             elif os.path.exists(os.path.join(local_home, ".config", name)):
                 sel, note = False, "already exists here"
         else:

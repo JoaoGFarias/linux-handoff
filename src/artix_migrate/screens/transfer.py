@@ -21,6 +21,7 @@ from textual.widgets import Button, DataTable, Footer, Input, ProgressBar, RichL
 
 from .. import gnupg, sanitize
 from ..conn import Conn, ConnError, ConnLost
+from ..distros import OSProfile, get_profile
 from ..inventory import EXCLUDES, Item, human
 from ..widgets import StepBar
 
@@ -152,15 +153,60 @@ def lock_down(path: str) -> None:
                 fix(os.path.join(root, n))
 
 
-def build_install_cmds(pkgs, have_yay: bool) -> list[list[str]]:
-    repo = [p.name for p in pkgs if p.kind == "repo" and sanitize.safe_pkg(p.name)]
-    aur = [p.name for p in pkgs if p.kind == "aur" and sanitize.safe_pkg(p.name)]
-    cmds: list[list[str]] = []
-    if repo:
-        cmds.append(["sudo", "pacman", "-S", "--needed", "--", *repo])
-    if aur and have_yay:
-        cmds.append(["yay", "-S", "--needed", "--", *aur])
-    return cmds
+def _target_of(inv_or_app=None, target=None) -> OSProfile:
+    if target is not None:
+        return target
+    inv = getattr(inv_or_app, "inv", inv_or_app)
+    t = getattr(inv, "target", None)
+    return t if t is not None else get_profile("arch")
+
+
+def pick_helper(target: OSProfile) -> str:
+    """First foreign-package helper of the target backend that is installed here, else ''."""
+    be = target.backend
+    if be is None:
+        return ""
+    for h in be.foreign_helpers:
+        if shutil.which(h):
+            return h
+    return ""
+
+
+def plan_install(pkgs, helper="", target: OSProfile | None = None):
+    """-> (cmds, repo_names, foreign_names, skipped_foreign, dropped). Names are validated by the
+    target backend before they reach argv; no backend -> no commands."""
+    target = _target_of(None, target)
+    be = target.backend
+    if be is None:
+        return [], [], [], [], []
+    if helper is True:
+        helper = be.foreign_helpers[0] if be.foreign_helpers else ""
+    if helper not in be.foreign_helpers:
+        helper = ""
+    repo, foreign, dropped = [], [], []
+    for p in pkgs:
+        if p.kind not in ("repo", "aur"):
+            continue
+        if not be.valid_name(p.name):
+            dropped.append(p.name)
+            continue
+        (repo if p.kind == "repo" else foreign).append(p.name)
+    repo = list(dict.fromkeys(repo))
+    foreign = list(dict.fromkeys(foreign))
+    cmds = be.install_argv(repo) if repo else []
+    skipped: list[str] = []
+    if foreign:
+        if helper:
+            cmds.append([helper, "-S", "--needed", "--", *foreign])
+        else:
+            skipped = foreign
+    return cmds, repo, foreign, skipped, dropped
+
+
+def build_install_cmds(pkgs, have_helper=False, target: OSProfile | None = None) -> list[list[str]]:
+    """argv lists (no shell). ``have_helper``: False, True (first foreign helper of the backend)
+    or the helper's name. Foreign packages need a helper, else they are skipped."""
+    return plan_install(pkgs, have_helper, target)[0]
 
 
 def _fmt_bytes(n: float) -> str:
@@ -520,12 +566,20 @@ class TransferScreen(Screen):
     # ---- notes ----
     def write_notes(self) -> None:
         app, inv = self.app, self.app.inv
+        src = getattr(inv, "source", None)
+        tgt = _target_of(inv)
+        be = tgt.backend
         os.makedirs(app.staging, mode=0o700, exist_ok=True)
         os.chmod(app.staging, 0o700)
         L = [f"# Migration notes", "",
              f"From **{clean(inv.hostname) or 'old laptop'}** ({clean(inv.distro) or '?'}, "
              f"init: {clean(inv.init) or '?'}). "
              f"Mode: `{app.mode}`. Generated {time.strftime('%Y-%m-%d %H:%M')}.", ""]
+        if src is not None:
+            L += [f"Migrated from **{clean(src.name)}** to **{clean(tgt.name)}**.", ""]
+        pkg_note = clean(getattr(inv, "pkg_note", "") or "")
+        if pkg_note:
+            L += [pkg_note, ""]
         L += ["## Transferred", ""]
         for item, res in app.transferred:
             L.append(f"- [{res}] {clean(item.group)}/{clean(item.name)} ({human(item.size_kb)}) "
@@ -543,12 +597,14 @@ class TransferScreen(Screen):
         if self.gnupg_notes:
             L += ["", "## GnuPG", ""] + [f"- {clean(m)}" for m in self.gnupg_notes]
         L += ["", "## Resume", "", RESUME_HINT]
-        L += ["", "## Explicitly installed packages (old laptop)", "", *fenced(map(clean, inv.explicit_raw)),
-              "", "## Foreign / AUR packages", "", *fenced(map(clean, inv.foreign_raw))]
+        L += ["", "## Explicitly installed packages (old laptop)", "", *fenced(map(clean, inv.explicit_raw))]
+        if getattr(inv, "foreign_raw", None) or (be is not None and be.foreign_helpers):
+            L += ["", "## Packages not in any repository (old laptop)", "", *fenced(map(clean, inv.foreign_raw))]
         if inv.pkgs_skipped:
-            L += ["", "## Skipped (Artix-only or not found here)", "", *fenced(map(clean, inv.pkgs_skipped))]
+            L += ["", f"## Skipped (system-level or not available on {clean(tgt.name)})", "",
+                  *fenced(map(clean, inv.pkgs_skipped))]
         if inv.services.strip():
-            L += ["", "## Services on the old laptop (port to systemd)", "",
+            L += ["", f"## Services on the old laptop (port to {clean(tgt.init_hint) or 'the target init'})", "",
                   *fenced(sanitize.clean(inv.services.strip()).split("\n"))]
         risky = [r for r in inv.repos if r.risky]
         if risky:
@@ -585,6 +641,12 @@ class DoneScreen(Screen):
         skipped = [i for i, r in res if r == "skipped"]
         total = sum(i.size_kb for i in ok)
         notes = os.path.join(app.staging, "MIGRATION_NOTES.md")
+        tgt = _target_of(app)
+        be = tgt.backend
+        pkg_line = (f"☐ Install packages ({be.label}"
+                    + (" / " + ", ".join(be.foreign_helpers) if be.foreign_helpers else "") + ")\n"
+                    if be is not None else "")
+        init_line = tgt.init_hint if tgt.init_hint not in ("", "unknown") else "the new init system"
         yield StepBar(4)
         with VerticalScroll(id="scroll"):
             if dry:
@@ -613,15 +675,15 @@ class DoneScreen(Screen):
                     f"✗ {clean(i.group)}/{clean(i.name)}" for i, _ in bad)), classes="card")
             yield Static(
                 "[b $primary]Next steps[/]\n"
-                "☐ Install packages (pacman / AUR)\n"
-                "☐ Port services to systemd (see the notes file)\n"
+                + pkg_line
+                + f"☐ Port services to {markup_escape(init_line)} (see the notes file)\n"
                 f"☐ Review staged dotfiles in {markup_escape(app.staging)}/dotfiles and "
                 f"{markup_escape(app.staging)}/config, copy what you want\n"
                 "☐ Re-run toolchains via mise (node, python, rust, …)\n"
                 "☐ Don't wipe the old laptop yet. Live with this one for a week first",
                 classes="card")
             with Horizontal(id="buttons"):
-                if app.chosen_pkgs and not dry:
+                if app.chosen_pkgs and not dry and be is not None:
                     yield Button("Install packages", id="install", variant="primary")
                 yield Button("Open staging folder", id="open")
                 yield Button("Quit", id="quit", variant="error")
@@ -653,26 +715,33 @@ class DoneScreen(Screen):
     def install(self) -> None:
         if getattr(self.app, "dry_run", False):
             return
+        tgt = _target_of(self.app)
+        be = tgt.backend
+        r = self.query_one("#result", Static)
+        if be is None:
+            r.update(mk("[$warning]Package install is not available for this target (files only).[/]"))
+            return
         pk = list(self.app.chosen_pkgs)
-        have_yay = bool(shutil.which("yay"))
-        cmds = build_install_cmds(pk, have_yay)
-        repo = [p for p in pk if p.kind == "repo" and sanitize.safe_pkg(p.name)]
-        aur = [p for p in pk if p.kind == "aur" and sanitize.safe_pkg(p.name)]
+        helper = pick_helper(tgt)
+        cmds, repo, foreign, skipped, dropped = plan_install(pk, helper, tgt)
         failed = []
         with self.app.suspend():
             for c in cmds:
                 print("\n$ " + " ".join(c), flush=True)
                 if subprocess.run(c).returncode != 0:
-                    failed.append(c[0] if c[0] != "sudo" else "pacman")
-            if aur and not have_yay:
-                print("\nyay not found; skipping AUR packages: " + " ".join(p.name for p in aur))
-                failed.append("yay (missing)")
+                    failed.append(c[0] if c[0] != "sudo" else be.label)
+            if skipped:
+                names = "/".join(be.foreign_helpers) or "helper"
+                print(f"\n{names} not found; skipping packages not in the {be.label} repositories: "
+                      + " ".join(skipped))
+                failed.append(f"{be.foreign_helpers[0] if be.foreign_helpers else 'helper'} (missing)")
             try:
                 input("\nPress Enter to return… ")
             except EOFError:
                 pass
-        r = self.query_one("#result", Static)
         if failed:
             r.update(mk("[$error]Install finished with problems: $f[/]", f=", ".join(failed)))
+        elif be.foreign_helpers:
+            r.update(mk(f"[$success]✓ Installed {len(repo)} repo and {len(foreign)} foreign package(s)[/]"))
         else:
-            r.update(mk(f"[$success]✓ Installed {len(repo)} repo and {len(aur)} AUR package(s)[/]"))
+            r.update(mk(f"[$success]✓ Installed {len(repo)} package(s) with {be.label}[/]"))

@@ -1,0 +1,8 @@
+# SOURCE TARGET   -- the cross-distro combinations CI runs (and the only place to edit to add one).
+# Any pair of names from docker/distros.conf is valid, e.g. `scripts/migration_matrix.sh void opensuse`.
+artix   arch
+debian  arch
+arch    debian
+fedora  debian
+alpine  fedora
+ubuntu  ubuntu

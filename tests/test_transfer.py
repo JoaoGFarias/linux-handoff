@@ -13,6 +13,7 @@ from textual.widgets import Static
 
 from artix_migrate.app import MigrateApp
 from artix_migrate.conn import Conn
+from artix_migrate.distros import get_profile
 from artix_migrate.inventory import Item, Pkg
 from artix_migrate.screens import transfer as T
 from artix_migrate.screens.transfer import DoneScreen, TransferScreen
@@ -176,6 +177,7 @@ def test_build_install_cmds_separator_and_aur():
 async def test_install_uses_chosen_pkgs_only_with_separator(tmp_path, monkeypatch):
     app = make_app(tmp_path, "staging", [])
     app.chosen_pkgs = [Pkg("--overwrite=/usr/*", "repo"), Pkg("vim", "repo"), Pkg("evilaur", "aur")]
+    app.inv.target = get_profile("arch")
     ran = []
     monkeypatch.setattr(subprocess, "run", lambda c, *a, **k: ran.append(c) or SimpleNamespace(returncode=0))
     monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/" + n)

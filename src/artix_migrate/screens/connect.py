@@ -10,9 +10,10 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Footer, Input, Label, LoadingIndicator, OptionList, Static
+from textual.widgets import Button, Footer, Input, Label, LoadingIndicator, OptionList, Select, Static
 from textual.widgets.option_list import Option
 
+from .. import distros
 from ..conn import Conn, ConnError, scan_network
 from ..sanitize import clean, safe_host, safe_user
 from ..widgets import StepBar
@@ -79,21 +80,22 @@ class ConnectScreen(Screen):
     ConnectScreen #body { align: center middle; width: 100%; height: 1fr; }
     ConnectScreen #card {
         width: 72; max-width: 100%; height: auto; max-height: 100%;
-        padding: 1 3; background: $surface; border: round $primary;
+        padding: 0 3; background: $surface; border: round $primary;
     }
     ConnectScreen #title { text-style: bold; color: $primary; width: 100%; text-align: center; }
-    ConnectScreen #tagline { color: $text-muted; width: 100%; text-align: center; margin-bottom: 1; }
-    ConnectScreen .lbl { color: $text-muted; margin-top: 1; }
+    ConnectScreen #tagline { color: $text-muted; width: 100%; text-align: center; }
+    ConnectScreen .lbl { color: $text-muted; }
     ConnectScreen Input { border: round $panel; background: $background; }
     ConnectScreen Input:focus { border: round $primary; }
-    ConnectScreen #row { height: auto; }
-    ConnectScreen #row > Vertical { height: auto; }
-    ConnectScreen #hostcol { width: 1fr; margin-right: 2; }
+    ConnectScreen .row { height: auto; }
+    ConnectScreen .row > Vertical { height: auto; width: 1fr; }
+    ConnectScreen .row > Vertical:first-child { margin-right: 2; }
     ConnectScreen #portcol { width: 14; }
-    ConnectScreen #found { height: auto; max-height: 7; margin-top: 1; border: round $panel;
+    ConnectScreen #hostcol { width: 1fr; }
+    ConnectScreen #found { height: auto; max-height: 7; border: round $panel;
                            background: $background; display: none; }
-    ConnectScreen #scanstatus { color: $text-muted; height: auto; margin-top: 1; }
-    ConnectScreen #buttons { height: auto; margin-top: 1; align-horizontal: right; }
+    ConnectScreen #scanstatus { color: $text-muted; height: auto; }
+    ConnectScreen #buttons { height: auto; align-horizontal: right; }
     ConnectScreen #buttons Button { margin-left: 2; }
     ConnectScreen #error { color: $error; border: round $error; padding: 0 1; margin-top: 1;
                            height: auto; display: none; }
@@ -114,20 +116,31 @@ class ConnectScreen(Screen):
         with VerticalScroll(id="body"):
             with Vertical(id="card"):
                 yield Static("artix-migrate", id="title")
-                yield Static("Bring your old Artix laptop home to Omarchy", id="tagline")
+                yield Static("Bring your old Linux laptop home", id="tagline")
                 yield Static("Demo mode: this machine is the old laptop", id="demo")
-                with Horizontal(id="row", classes="formfield"):
+                with Horizontal(id="row", classes="row formfield"):
                     with Vertical(id="hostcol"):
                         yield Label("Host", classes="lbl")
                         yield Input(placeholder="192.168.1.20 or old-laptop.local", id="host")
                     with Vertical(id="portcol"):
                         yield Label("Port", classes="lbl")
                         yield Input("22", id="port", type="integer")
-                yield Label("User", classes="lbl formfield")
-                yield Input(os.environ.get("USER", ""), id="user", classes="formfield")
-                yield Label("Password", classes="lbl formfield")
-                yield Input(placeholder="leave empty to use SSH keys", password=True,
-                            id="password", classes="formfield")
+                with Horizontal(id="credrow", classes="row formfield"):
+                    with Vertical():
+                        yield Label("User", classes="lbl")
+                        yield Input(os.environ.get("USER", ""), id="user")
+                    with Vertical():
+                        yield Label("Password", classes="lbl")
+                        yield Input(placeholder="empty = SSH keys", password=True, id="password")
+                with Horizontal(id="osrow", classes="row"):
+                    with Vertical():
+                        yield Label("Source OS (old laptop)", classes="lbl")
+                        yield Select(self._os_options(), value=self._os_default("source"),
+                                     allow_blank=False, id="source-os")
+                    with Vertical():
+                        yield Label("Target OS (this machine)", classes="lbl")
+                        yield Select(self._os_options(), value=self._os_default("target"),
+                                     allow_blank=False, id="target-os")
                 yield OptionList(id="found")
                 yield Static("", id="scanstatus")
                 yield Static("", id="error")
@@ -135,6 +148,19 @@ class ConnectScreen(Screen):
                     yield Button("Scan network", id="scan", classes="formfield")
                     yield Button("Connect", id="connect", variant="primary")
         yield Footer()
+
+    def _os_options(self) -> list[tuple[str, str]]:
+        opts = [("Auto-detect", "auto")]
+        for p in distros.list_profiles(self.app.config.profiles):
+            opts.append((f"{clean(p.name)} ({p.id})", p.id))
+        return opts
+
+    def _os_default(self, side: str) -> str:
+        """CLI value, else config value, else auto; anything unknown falls back to auto."""
+        app = self.app
+        v = getattr(app, f"{side}_os") or getattr(app.config, f"{side}_os") or "auto"
+        return v if v == "auto" or any(p.id == v for p in app.config.profiles) or \
+            any(p.id == v for p in distros.list_profiles()) else "auto"
 
     def on_mount(self) -> None:
         self.set_class(self.app.demo, "-demo")
@@ -265,6 +291,9 @@ class ConnectScreen(Screen):
                 return
             conn = Conn(host, user, int(port_s), self.query_one("#password", Input).value,
                         local=False)
+        for side in ("source", "target"):
+            v = self.query_one(f"#{side}-os", Select).value
+            setattr(app, f"{side}_os", "auto" if v is Select.BLANK else str(v))
         self._busy = True
         btn.disabled = True
         btn.label = "Connecting…"
@@ -378,11 +407,15 @@ class ScanScreen(Screen):
             self.query_one("#elapsed", Static).update(
                 f"Elapsed {time.monotonic() - self._t0:0.1f}s")
 
+    def _scan_kwargs(self) -> dict:
+        return {"source_os": self.app.source_os, "target_os": self.app.target_os,
+                "config": self.app.config}
+
     async def _run(self) -> None:
         from ..inventory import scan
         app = self.app
         try:
-            inv = await scan(app.conn, self._report)
+            inv = await scan(app.conn, self._report, **self._scan_kwargs())
         except Exception as e:  # noqa: BLE001
             self._done = True
             self._tick.stop()

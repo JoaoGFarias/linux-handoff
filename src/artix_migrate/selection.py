@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import tempfile
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ VERSION = 1
 MAX_BYTES = 1024 * 1024
 MAX_ENTRIES = 100_000
 MODES = ("smart", "staging", "inplace")
+_OS_ID_RE = re.compile(r"[a-z0-9_-]{1,32}")
 _GROUPS = ("folders", "dotfiles", "config", "appdata", "secrets")
 
 
@@ -31,6 +33,8 @@ class Selection:
     host: str = ""
     user: str = ""
     port: int = 22
+    source_os: str = ""     # optional (older files lack them); informational only
+    target_os: str = ""
 
 
 @dataclass
@@ -57,8 +61,12 @@ def _pkg_ok(n) -> bool:
     return isinstance(n, str) and safe_pkg(n)
 
 
+def _os_ok(v) -> bool:
+    return isinstance(v, str) and bool(_OS_ID_RE.fullmatch(v))
+
+
 def save_selection(inv, mode: str = "smart", host: str = "", user: str = "", port: int = 22,
-                   path: str | None = None) -> str:
+                   path: str | None = None, source_os: str = "", target_os: str = "") -> str:
     """Write the selection atomically (0700 dir, 0600 file); returns the path. Raises OSError."""
     path = path or default_path()
     d = os.path.dirname(path)
@@ -75,6 +83,10 @@ def save_selection(inv, mode: str = "smart", host: str = "", user: str = "", por
         "seen_pkgs": sorted(p.name for p in inv.pkgs),
         "host": host, "user": user, "port": port,
     }
+    if _os_ok(source_os):
+        data["source_os"] = source_os
+    if _os_ok(target_os):
+        data["target_os"] = target_os
     raw = json.dumps(data, indent=1).encode()
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".selection.", suffix=".tmp")   # O_EXCL, 0600
     try:
@@ -134,6 +146,10 @@ def load_selection(path: str | None = None) -> Selection | None:
         sel.user = u
     if type(p) is int and 0 < p < 65536:
         sel.port = p
+    if _os_ok(d.get("source_os")):
+        sel.source_os = d["source_os"]
+    if _os_ok(d.get("target_os")):
+        sel.target_os = d["target_os"]
     return sel
 
 

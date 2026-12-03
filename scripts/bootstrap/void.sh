@@ -1,0 +1,8 @@
+#!/bin/sh
+# Bootstrap for Void Linux (glibc image: ghcr.io/void-linux/void-glibc). xbps wants a sync + usually a
+# self-update first; -y answers prompts, -S syncs the repo index.
+. "$(dirname "$0")/common.sh"
+xbps-install -Syu xbps || true
+xbps-install -Syu
+xbps-install -y openssh rsync python3 curl ca-certificates git procps-ng bash
+link_sshd; install_uv; report

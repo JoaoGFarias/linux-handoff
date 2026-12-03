@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - run: uv sync --locked
+      - run: uv run pytest -q
+
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - run: uv sync --locked --no-dev
+      - run: uv run --no-sync python scripts/check_licenses.py
+
+  # The tool must never need the network: run the whole suite in a network namespace
+  # with only loopback (the tests talk to a throw-away sshd on 127.0.0.1).
+  no-egress:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - run: uv sync --locked
+      # GitHub runners restrict unprivileged user namespaces on newer Ubuntu images; allow them.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: pytest with no network
+        run: unshare -rn sh -c 'ip link set lo up && ! ip route | grep -q default && uv run --no-sync pytest -q'
+
+  # No ruff job on purpose: the codebase does not pass `ruff check` with default rules yet.

@@ -7,7 +7,8 @@ from textual.app import App
 from . import selection
 from .conn import Conn
 from .inventory import Inventory, Item, Pkg
-from .theme import omarchy_theme
+from .distros import Config
+from .theme import build_theme
 
 
 class MigrateApp(App):
@@ -28,6 +29,10 @@ class MigrateApp(App):
         self.inv: Inventory = Inventory()
         self.chosen_items: list[Item] = []
         self.chosen_pkgs: list[Pkg] = []
+        # OS selection (CLI > config > auto-detect is resolved inside inventory.scan).
+        self.source_os: str | None = None   # profile id, "auto", or None = not given
+        self.target_os: str | None = None
+        self.config: Config = Config()
         self.mode: str = "smart"   # smart | staging | inplace
         self.transferred: list[tuple[Item, str]] = []   # (item, "ok" | "failed" | "skipped")
         # Saved-selection support (set from the CLI in main()).
@@ -61,12 +66,14 @@ class MigrateApp(App):
         host, user, port = ("", "", 22) if self.demo else (
             getattr(c, "host", ""), getattr(c, "user", ""), getattr(c, "port", 22))
         try:
-            selection.save_selection(self.inv, self.mode, host, user, port, self.selection_path)
+            src, tgt = getattr(self.inv, "source", None), getattr(self.inv, "target", None)
+            selection.save_selection(self.inv, self.mode, host, user, port, self.selection_path,
+                                     source_os=getattr(src, "id", ""), target_os=getattr(tgt, "id", ""))
         except OSError:
             pass   # a convenience feature: never block the migration on it
 
     def on_mount(self) -> None:
-        self.register_theme(omarchy_theme())
+        self.register_theme(build_theme())
         self.theme = "omarchy"
         from .screens.connect import ConnectScreen
         self.push_screen(ConnectScreen())

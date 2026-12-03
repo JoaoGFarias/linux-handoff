@@ -168,3 +168,44 @@ def test_custom_path(tmp_path):
     assert S.save_selection(make_inv(), "smart", path=p) == p
     assert S.load_selection(path=p).hostname == "old"
     assert S.load_selection() is None
+
+
+# ---- source/target OS ids (optional, untrusted) ----
+def test_os_ids_roundtrip(tmp_path):
+    import json
+    from artix_migrate import selection as S
+    from artix_migrate.inventory import Inventory
+    p = str(tmp_path / "s.json")
+    S.save_selection(Inventory(hostname="h"), "smart", path=p, source_os="debian", target_os="fedora")
+    assert json.load(open(p))["source_os"] == "debian"
+    sel = S.load_selection(p)
+    assert (sel.source_os, sel.target_os) == ("debian", "fedora")
+
+
+def test_old_file_without_os_ids_loads(tmp_path):
+    import json
+    from artix_migrate import selection as S
+    p = tmp_path / "s.json"
+    p.write_text(json.dumps({"version": 1, "hostname": "h", "items": [], "pkgs": []}))
+    sel = S.load_selection(str(p))
+    assert sel is not None and sel.source_os == "" and sel.target_os == ""
+
+
+def test_hostile_os_ids_dropped(tmp_path):
+    import json
+    from artix_migrate import selection as S
+    p = tmp_path / "s.json"
+    for bad in ("../x", "A" * 100, "a b", "\x1b[2J", 5, ["debian"], None, ""):
+        p.write_text(json.dumps({"version": 1, "hostname": "h", "source_os": bad, "target_os": bad}))
+        sel = S.load_selection(str(p))
+        assert sel is not None and sel.source_os == "" and sel.target_os == ""
+
+
+def test_save_skips_invalid_os_ids(tmp_path):
+    import json
+    from artix_migrate import selection as S
+    from artix_migrate.inventory import Inventory
+    p = str(tmp_path / "s.json")
+    S.save_selection(Inventory(hostname="h"), path=p, source_os="bad id", target_os="")
+    d = json.load(open(p))
+    assert "source_os" not in d and "target_os" not in d

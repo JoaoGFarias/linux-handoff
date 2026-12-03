@@ -49,6 +49,17 @@ def _pkg_prompt(p: Pkg) -> Content:
                             ("  review PKGBUILD", "b $warning"))
 
 
+def _profiles(inv):
+    """(source, target) OSProfile or None: tolerate an inventory that predates OS profiles."""
+    return getattr(inv, "source", None), getattr(inv, "target", None)
+
+
+def _managed_phrase(inv) -> str:
+    """e.g. 'managed by Omarchy', or '' when the target provisions no configs of its own."""
+    _, tgt = _profiles(inv)
+    return tgt.managed_note if tgt is not None and tgt.managed_config else ""
+
+
 class SelectScreen(Screen):
     BINDINGS = [
         Binding("ctrl+n", "continue", "Continue"),
@@ -75,6 +86,10 @@ class SelectScreen(Screen):
     SelectScreen #legend { height: auto; margin-top: 1; color: $text-muted; }
     SelectScreen #restored { height: auto; color: $text-muted; text-style: italic; margin: 0 2; }
     SelectScreen #restored.-empty { display: none; }
+    SelectScreen #osline { height: auto; margin: 0 2; color: $text-muted; }
+    SelectScreen #osline.-empty { display: none; }
+    SelectScreen #pkgnote { height: auto; margin: 0 2; color: $warning; }
+    SelectScreen #pkgnote.-empty { display: none; }
     SelectScreen #bar { height: 3; border: round $primary; background: $surface; padding: 0 2;
                         margin: 0 2; }
     SelectScreen #summary { width: 1fr; content-align: left middle; height: 1; margin-top: 0; }
@@ -84,6 +99,10 @@ class SelectScreen(Screen):
     def compose(self) -> ComposeResult:
         inv = self.app.inv
         yield StepBar(2)
+        osline = self._osline()
+        yield Static(osline, id="osline", classes="" if osline.plain else "-empty")
+        note = _lit(getattr(inv, "pkg_note", "") or "")
+        yield Static(Content(note), id="pkgnote", classes="" if note else "-empty")
         with Vertical(id="body"):
             with TabbedContent(id="tabs"):
                 for tid, label in TABS:
@@ -95,6 +114,13 @@ class SelectScreen(Screen):
             yield Static(id="summary")
             yield Button("Continue ▸", id="go", variant="primary")
         yield Footer()
+
+    def _osline(self) -> Content:
+        src, tgt = _profiles(self.app.inv)
+        if src is None and tgt is None:
+            return Content("")
+        return Content.assemble("Migrating ", (_lit(src.name if src else "?"), "b"), " → ",
+                                (_lit(tgt.name if tgt else "?"), "b"))
 
     def _banner(self) -> Content:
         """Counts and fixed text only: nothing from the saved file is ever interpolated."""
@@ -112,10 +138,12 @@ class SelectScreen(Screen):
         if tid == "overview":
             yield from self._overview()
         elif tid in GROUPS:
+            mp = _managed_phrase(inv)
             hints = {
                 "folders": "Your personal folders. Large ones are highlighted.",
                 "dotfiles": "Hidden files in ~. Toolchains are better reinstalled than copied.",
-                "config": "Application settings from ~/.config. Omarchy-managed ones are off by default.",
+                "config": "Application settings from ~/.config." + (
+                    f" Ones {mp} are off by default." if mp else ""),
                 "appdata": "Data from ~/.local/share (off by default; tick what you really need).",
                 "secrets": "SSH keys, GPG keyring, password store. Keys are copied with their original permissions.",
             }
@@ -132,7 +160,7 @@ class SelectScreen(Screen):
             yield SelectionList[str](*[Selection(_pkg_prompt(p), p.name, p.selected)
                                         for p in inv.pkgs], id="sl-packages")
             yield Static(f"[dim]{inv.pkgs_installed} already installed here · "
-                         f"{len(inv.pkgs_skipped)} skipped as Artix-specific or unavailable[/]",
+                         f"{len(inv.pkgs_skipped)} skipped as system-level or unavailable[/]",
                          classes="foot")
         elif tid == "git":
             yield Static("Git repositories found on the old laptop.", classes="hint")
@@ -156,16 +184,22 @@ class SelectScreen(Screen):
                 f"{len(inv.pkgs)} packages to install · "
                 f"{len(inv.repos)} git repos · {human(total_kb)} measured"),
                 classes="card")
+            _, tgt = _profiles(inv)
+            port = ("port these to systemd units by hand (`systemctl enable --now …`)."
+                    if tgt is None or tgt.init_hint in ("systemd", "unknown") else
+                    f"port these to {_lit(tgt.name)}'s init ({_lit(tgt.init_hint)}) by hand.")
             yield Static(Content.assemble(
                 ("Enabled services", "b $primary"), "\n",
                 self._services_text(inv.services), "\n\n",
                 ("Services are not migrated.", "$warning"),
-                " Init systems differ, so port these to systemd units by hand "
-                "(`systemctl enable --now …`)."), classes="card")
+                " Init systems can differ, so ", port), classes="card")
+            mp = _managed_phrase(inv)
+            defaults = (f"configs {mp} and things that already exist here are off"
+                        if mp else "things that already exist here are off")
             yield Static(
                 "[b $primary]How this works[/]\n"
-                "Go through each tab and tick what to bring. Defaults are sensible: Omarchy-managed "
-                "configs and things that already exist here are off. Selection totals update live "
+                f"Go through each tab and tick what to bring. Defaults are sensible: {_lit(defaults)}. "
+                "Selection totals update live "
                 "in the bar below. Press [b]Ctrl+N[/] to review and start.", classes="card")
 
     @staticmethod
@@ -351,11 +385,11 @@ class ReviewModal(ModalScreen):
 
     EXPLAIN = {
         "smart": "Folders, dotfiles and keys land in your home; app configs and app data go to "
-                 "the staging folder so you can merge them by hand without breaking Omarchy.",
+                 "the staging folder so you can merge them by hand without breaking your new setup.",
         "staging": "Nothing touches your home. Everything is copied under the staging folder and "
                    "you move things over yourself. Safest option.",
         "inplace": "Everything is copied straight into ~. Existing files are never overwritten; "
-                   "conflicting files are skipped. Can clash with Omarchy-managed configs.",
+                   "conflicting files are skipped. Can clash with configs the new system already provides.",
     }
 
     def on_mount(self) -> None:
@@ -371,7 +405,11 @@ class ReviewModal(ModalScreen):
             lines.append(f"[b]{'total':<10}[/] {len(items):>4} items   [b $primary]{human(total):>10}[/]")
         nrepo = sum(p.kind == "repo" for p in pkgs)
         naur = len(pkgs) - nrepo
-        lines.append(f"[b]{'packages':<10}[/] {len(pkgs):>4}         [dim]{nrepo} repo · {naur} AUR[/]")
+        _, tgt = _profiles(app.inv)
+        foreign = naur > 0 or bool(tgt is not None and tgt.backend is not None
+                                   and tgt.backend.foreign_helpers)
+        detail = f"{nrepo} repo · {naur} AUR" if foreign else f"{nrepo} from repositories"
+        lines.append(f"[b]{'packages':<10}[/] {len(pkgs):>4}         [dim]{detail}[/]")
         self.query_one("#summary", Static).update(Content.from_markup("\n".join(lines)))
 
         warns = []

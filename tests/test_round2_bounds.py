@@ -58,6 +58,10 @@ class Fake(Conn):
             return 0, "/home/u\nh\nArtix\n6\nopenrc\n"
         if cmd == "command -v rc-service":
             return 0, ""
+        if cmd == I.OSREL_CMD:
+            return 0, "ID=arch\n"
+        if cmd == I.BINARIES_CMD:
+            return 0, "pacman\n"
         if cmd is I.SERVICES_SCRIPT:
             return 0, self.svc
         return 0, ""
