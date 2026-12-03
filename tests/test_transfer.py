@@ -161,15 +161,16 @@ async def test_failure_reason_is_refused_unsafe_path(tmp_path):
 @pytest.mark.parametrize("evil", ["--overwrite=/usr/*", "--noconfirm", "-Syu", "a b", "", "a;b", "$(x)", "A\nb"])
 def test_build_install_cmds_rejects_bad_names(evil):
     cmds = T.build_install_cmds([Pkg(evil, "repo"), Pkg(evil, "aur"), Pkg("vim", "repo")], True)
-    flat = [a for c in cmds for a in c]
-    assert evil not in flat or evil == "" and False
-    assert cmds == [["sudo", "pacman", "-S", "--needed", "--", "vim"]]
+    after_sep = [a for c in cmds for a in c[c.index("--") + 1:]]
+    assert evil not in after_sep
+    assert cmds == [["sudo", "pacman", "-S", "--needed", "--noconfirm", "--", "vim"]]
 
 
 def test_build_install_cmds_separator_and_aur():
     cmds = T.build_install_cmds([Pkg("vim", "repo"), Pkg("paru-bin", "aur")], True)
-    assert cmds == [["sudo", "pacman", "-S", "--needed", "--", "vim"],
-                    ["yay", "-S", "--needed", "--", "paru-bin"]]
+    assert cmds == [["sudo", "pacman", "-S", "--needed", "--noconfirm", "--", "vim"],
+                    ["yay", "-S", "--needed", "--answerclean", "None", "--answerdiff", "None",
+                     "--answeredit", "None", "--", "paru-bin"]]
     assert T.build_install_cmds([Pkg("paru-bin", "aur")], False) == []
 
 
@@ -177,7 +178,8 @@ async def test_install_uses_chosen_pkgs_only_with_separator(tmp_path, monkeypatc
     app = make_app(tmp_path, "staging", [])
     app.chosen_pkgs = [Pkg("--overwrite=/usr/*", "repo"), Pkg("vim", "repo"), Pkg("evilaur", "aur")]
     ran = []
-    monkeypatch.setattr(subprocess, "run", lambda c, *a, **k: ran.append(c) or SimpleNamespace(returncode=0))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(T, "_run_tee", lambda c, fd: ran.append(c) or (0, b""))
     monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/" + n)
     monkeypatch.setattr(app, "suspend", lambda: contextlib.nullcontext(), raising=False)
     monkeypatch.setattr("builtins.input", lambda *a: "")
@@ -186,8 +188,9 @@ async def test_install_uses_chosen_pkgs_only_with_separator(tmp_path, monkeypatc
         await app.push_screen(DoneScreen())
         await pilot.pause(0.1)
         app.screen.install()
-    assert ran == [["sudo", "pacman", "-S", "--needed", "--", "vim"],
-                   ["yay", "-S", "--needed", "--", "evilaur"]]
+    assert ran == [["sudo", "pacman", "-S", "--needed", "--noconfirm", "--", "vim"],
+                   ["yay", "-S", "--needed", "--answerclean", "None", "--answerdiff", "None",
+                    "--answeredit", "None", "--", "evilaur"]]
 
 
 # ------------------------------------------------------------------ F4/F5
