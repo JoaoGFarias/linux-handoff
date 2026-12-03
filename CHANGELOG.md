@@ -1,0 +1,32 @@
+# Changelog
+
+Versions follow [SemVer](https://semver.org/). Each tag is a tested state you can roll back to.
+
+## 0.2.0
+
+### Added
+- Works with any Linux, not just Artix to Arch/Omarchy. OS profiles and package-manager backends for
+  pacman, apt, dnf, zypper, apk and xbps, plus a files-only `generic` profile for any other system.
+- Source and target OS are detected automatically and can be set with `--source-os`, `--target-os`, the
+  `config.toml` file (`--config`), or the two selectors on the Connect screen. `--list-os` lists the profiles.
+  Custom profiles can be added in `config.toml` without code changes.
+- Repo packages that would conflict with what is already installed (for example `pulseaudio-*` against
+  `pipewire-pulse`) are detected during the scan, left unticked and shown with a note.
+- The Install step logs its output, reports which packages failed and why, never removes installed
+  packages (`pacman --noconfirm`), and isolates failures so one bad package no longer blocks the rest.
+- GitHub Actions: unit tests on Python 3.13 and 3.14, a no-network run, a licence check, the unit suite
+  inside distro containers, and a source-to-target migration matrix.
+
+### Fixed
+- A hostile or flooding old laptop could hang the tool: commands that spawned child processes were only
+  killed at the top level, leaving the pipe open. Whole process groups are now killed and reaped.
+- The saved selection silently failed to restore when the source had no `hostname` binary.
+- The Select screen could read its tabs before they were built, on slow machines.
+- The installer ran with the tool's own virtualenv on `PATH`, breaking Python-based AUR builds.
+- The test suite could overwrite the real `~/.config/artix-migrate/selection.json`; tests now run in an isolated home.
+
+## 0.1.1
+- Install robustness and test isolation (see the `v0.1.1` tag).
+
+## 0.1.0
+- First release: Artix to Arch/Omarchy migration over SSH.

@@ -57,6 +57,31 @@ Run `artix-migrate --list-os` for the exact list. Package names are not translat
 that exist under the same name in the new system's repositories are offered.
 
 <!-- MATRIX:START -->
+Status words: **CI-verified** = ran green on GitHub Actions for the commit tagged as this release; **manually verified**
+= run by hand on real hardware; **simulated** = a stand-in for the real system; **untested** = profile data only.
+How each is run, and how to test another combination, is in [docs/TESTING.md](docs/TESTING.md).
+
+**Source to target migration (SSH + rsync + OS/package-list detection, in containers)**
+
+| Source | Target | Status | How |
+|---|---|---|---|
+| Artix | Arch | CI-verified, source **simulated** | Arch image rewritten to `ID=artix` with OpenRC markers; not a real Artix |
+| Debian | Arch | CI-verified | `migration-matrix` workflow |
+| Arch | Debian | CI-verified | `migration-matrix` workflow |
+| Fedora | Debian | CI-verified | `migration-matrix` workflow |
+| Alpine | Fedora | CI-verified | `migration-matrix` workflow |
+| Ubuntu | Ubuntu | CI-verified | `migration-matrix` workflow |
+| Real Artix laptop | Omarchy (Arch) | manually verified: file transfer only | first real run on the author's machines; package install was not fully verified at that point |
+| any other pair (openSUSE, Void, Mint, Pop, Manjaro, ...) | any | untested | profile data only |
+
+**Unit-test suite run inside each distribution (confirms ssh, rsync and Python behave there)**
+
+| Distro | Status |
+|---|---|
+| Debian stable, Ubuntu 24.04, Fedora, Arch, Alpine, Void (glibc), openSUSE Leap 15.6 | CI-verified |
+
+Not covered by any of the above: real package installs with apt, dnf, zypper, apk and xbps (only the commands that
+would be run are tested), key or agent SSH auth, IPv6, and real machines other than the author's.
 <!-- MATRIX:END -->
 
 ### OS selection and config file
