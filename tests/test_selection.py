@@ -209,3 +209,17 @@ def test_save_skips_invalid_os_ids(tmp_path):
     S.save_selection(Inventory(hostname="h"), path=p, source_os="bad id", target_os="")
     d = json.load(open(p))
     assert "source_os" not in d and "target_os" not in d
+
+
+def test_system_probe_hostname_without_hostname_binary(tmp_path):
+    """Minimal Arch/Fedora/openSUSE images have no `hostname` binary; the probe must still name the
+    host or the saved selection (matched by hostname) silently never restores."""
+    import shutil
+    import subprocess
+    from artix_migrate.inventory import SYSTEM_CMD
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "uname").symlink_to(shutil.which("uname"))   # deliberately no `hostname`
+    out = subprocess.run([shutil.which("sh"), "-c", SYSTEM_CMD], env={"PATH": str(bindir), "HOME": "/h"},
+                         capture_output=True, text=True).stdout.split("\n")
+    assert out[0] == "/h" and out[1].strip()

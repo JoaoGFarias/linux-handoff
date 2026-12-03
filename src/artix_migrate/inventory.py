@@ -401,15 +401,19 @@ async def _detect_init(conn: Conn, comm: str) -> str:
     return comm or "unknown"
 
 
+# `hostname` is not installed on minimal Arch/Fedora/openSUSE; `uname -n` is always there. An empty
+# hostname would silently disable restoring the saved selection (it is matched by hostname).
+SYSTEM_CMD = ('printf "%s\\n" "$HOME" "$(hostname 2>/dev/null || uname -n)" "$(uname -o 2>/dev/null)" '
+              '"$(uname -r)" "$(ps -p1 -o comm=)"')
+
+
 async def scan(conn: Conn, report: Report, *, source_os: Optional[str] = None,
                target_os: Optional[str] = None, config: Optional[Config] = None) -> Inventory:
     inv = Inventory()
     local_home = os.path.expanduser("~")
 
     report("system", "run", "")
-    rc, out = await conn.run(
-        'printf "%s\\n" "$HOME" "$(hostname)" "$(uname -o 2>/dev/null)" '
-        '"$(uname -r)" "$(ps -p1 -o comm=)"')
+    rc, out = await conn.run(SYSTEM_CMD)
     parts = out.split("\n") + [""] * 5
     inv.home, inv.hostname, inv.distro, inv.kernel, init = (clean(x) for x in parts[:5])
     _, osrel = await conn.run(OSREL_CMD)
