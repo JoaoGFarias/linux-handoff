@@ -300,12 +300,15 @@ async def test_control_persist_constant_and_extra_opts_before_target(env, monkey
 async def test_keepalive_client_started_on_master_and_stopped_on_close(env):
     c = Conn(host="h", user="u")
     await c.connect()
-    for _ in range(50):
+    ka = None
+    for _ in range(100):
         calls = [x.splitlines() for x in "\n".join(rec_argv(env)).split("--CALL--") if x.strip()]
-        if len(calls) >= 2:
+        # the keep-alive client is the call ending in `cat`; other calls (e.g. a liveness check) may interleave
+        ka = next((x for x in calls[1:] if x and x[-1] == "cat"), None)
+        if ka:
             break
         await asyncio.sleep(0.05)
-    ka = calls[1]
+    assert ka, calls
     assert ka[-1] == "cat" and "BatchMode=yes" in ka and "ControlMaster=yes" not in ka
     assert "ControlPersist=60s" in calls[0]
     await c.close()
