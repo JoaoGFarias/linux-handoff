@@ -1,6 +1,6 @@
 [project]
 name = "artix-migrate"
-version = "0.2.0"
+version = "0.3.0"
 description = "Interactive TUI to migrate an old Arch-family laptop to a new one over SSH + rsync"
 license = "MIT"
 license-files = ["LICENSE"]

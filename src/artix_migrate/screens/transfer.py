@@ -16,11 +16,12 @@ from datetime import datetime, timezone
 
 from rich.text import Text
 from textual import work
-from textual.app import ComposeResult
+from textual.app import ComposeResult, ScreenStackError
 from textual.binding import Binding
 from textual.content import Content
 from textual.markup import escape as markup_escape
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, DataTable, Footer, Input, ProgressBar, RichLog, Static
 
@@ -709,20 +710,29 @@ class ReconnectModal(ModalScreen[bool]):
         if self._busy:
             return
         self._busy = True
-        inp = self.query_one("#pw", Input)
-        pw, inp.value = inp.value, ""
-        err = self.query_one("#err", Static)
-        err.update(Content("Reconnecting…"))
+        try:
+            inp = self.query_one("#pw", Input)
+            pw, inp.value = inp.value, ""
+            err = self.query_one("#err", Static)
+            err.update(Content("Reconnecting…"))
+        except NoMatches:   # torn down (app quit) before we started
+            self._busy = False
+            return
         try:
             await self._conn.reconnect(pw)
         except Exception as e:
-            err.update(Content("Failed: " + clean(str(e) or type(e).__name__)))
             self._busy = False
-            inp.focus()
+            if self.is_attached:
+                err.update(Content("Failed: " + clean(str(e) or type(e).__name__)))
+                inp.focus()
             return
         finally:
             pw = ""
-        self.dismiss(True)
+        if self.is_attached:
+            try:
+                self.dismiss(True)
+            except (NoMatches, ScreenStackError):
+                pass
 
 
 class TransferScreen(Screen):
@@ -791,30 +801,79 @@ class TransferScreen(Screen):
         self._spin = (self._spin + 1) % len(SPIN)
         self._set_status(self._running_row, SPIN[self._spin], "primary")
 
-    def _set_status(self, idx: int, glyph: str, color: str = "") -> None:
-        th = self.app.current_theme
-        col = getattr(th, color, None) if color else None
-        self.query_one(DataTable).update_cell(self.items[idx].key, "st", Text(glyph, style=col or "dim"))
+    def _ui(self, fn, *a, **k):
+        """Run a UI update; if the screen/app is being torn down (user quit mid-transfer) stop the transfer
+        cooperatively instead of letting NoMatches/ScreenStackError kill the worker with a traceback."""
+        if not self.is_attached:
+            self._abort()
+            return None
+        try:
+            return fn(*a, **k)
+        except (NoMatches, ScreenStackError):
+            self._abort()
+            return None
 
-    def _log(self, msg: str, color: str = "") -> None:
-        col = getattr(self.app.current_theme, color, None) if color else None
-        self.query_one(RichLog).write(Text(clean(msg), style=col or ""))
+    def _w(self, selector, kind=Static):
+        """Widget lookup that returns None (and stops the transfer) when it is gone."""
+        return self._ui(self.query_one, selector, kind)
 
-    def action_cancel(self) -> None:
+    def _abort(self) -> None:
+        """Stop starting new items and terminate the running rsync/ssh child."""
         self._cancel = True
-        if self._proc and self._proc.returncode is None:
+        proc = self._proc
+        if proc is not None and proc.returncode is None:
             try:
-                self._proc.terminate()
+                proc.terminate()
             except ProcessLookupError:
                 pass
+
+    def _set_status(self, idx: int, glyph: str, color: str = "") -> None:
+        def go():
+            th = self.app.current_theme
+            col = getattr(th, color, None) if color else None
+            self.query_one(DataTable).update_cell(self.items[idx].key, "st", Text(glyph, style=col or "dim"))
+        self._ui(go)
+
+    def _log(self, msg: str, color: str = "") -> None:
+        def go():
+            col = getattr(self.app.current_theme, color, None) if color else None
+            self.query_one(RichLog).write(Text(clean(msg), style=col or ""))
+        self._ui(go)
+
+    def action_cancel(self) -> None:
+        self._abort()
+
+    def on_unmount(self) -> None:
+        self._abort()
+
+    def _write_notes_quietly(self) -> None:
+        try:
+            self.write_notes()
+        except OSError as e:
+            self._log(f"Could not write notes: {e}", "error")
 
     # ---- core ----
     @work(exclusive=True)
     async def run_transfer(self) -> None:
         app = self.app
         app.transferred = []
+        try:
+            await self._run_items()
+        except asyncio.CancelledError:
+            # screen removed / app exiting mid-transfer: record what is left so --resume and the notes stay valid
+            self._cancel = True
+            seen = {id(i) for i, _ in app.transferred}
+            app.transferred.extend((i, "skipped") for i in self.items if id(i) not in seen)
+            if not self._dry:
+                self._write_notes_quietly()
+            raise
+
+    async def _run_items(self) -> None:
+        app = self.app
         done_bytes = 0
-        bar = self.query_one(ProgressBar)
+        bar = self._w(ProgressBar.__name__, ProgressBar)
+        if bar is None:
+            return
         lost = False
         for idx, item in enumerate(self.items):
             if self._cancel or lost:
@@ -832,7 +891,7 @@ class TransferScreen(Screen):
                 continue
             self._running_row = idx
             size = item.size_kb * 1024
-            self.query_one("#now", Static).update(mk("Now: [b]$n[/]", n=item.name))
+            self._ui(lambda: self.query_one("#now", Static).update(mk("Now: [b]$n[/]", n=item.name)))
             try:
                 dest, ignore = destination(app, item)
             except ValueError:
@@ -866,6 +925,13 @@ class TransferScreen(Screen):
             self._log(f"{item.group}/{item.name} → {dest}")
             try:
                 rc, err = await self._rsync(argv, item, done_bytes, size, bar)
+            except asyncio.CancelledError:
+                if not self._dry:   # leave the half-copied tree with safe modes before unwinding
+                    try:
+                        lock_down(dest) if staged else tighten_secret_dir(app, item, dest)
+                    except OSError:
+                        pass
+                raise
             except Exception as e:   # never leave a partial staged tree open
                 rc, err = 125, f"internal error: {type(e).__name__}"
             if not self._dry:
@@ -886,7 +952,7 @@ class TransferScreen(Screen):
                     self.warnings.append(item)
                     self._log(f"{item.name}: finished with warnings (rsync {rc})", "warning")
                 done_bytes += size
-                bar.update(progress=min(done_bytes, self.total))
+                self._ui(bar.update, progress=min(done_bytes, self.total))
                 good, msg = await self._finish_gnupg(item, dest, keep_keyring) if gpg_home else (True, "")
                 if good:
                     self._finish_item(idx, item, "ok", warn=bool(rc))
@@ -898,16 +964,21 @@ class TransferScreen(Screen):
                 self._finish_item(idx, item, "failed",
                                   clean(" | ".join(keep[-3:])) if keep else f"rsync exited {rc}")
                 done_bytes += size
-                bar.update(progress=min(done_bytes, self.total))
+                self._ui(bar.update, progress=min(done_bytes, self.total))
         self._running_row = None
-        self.query_one("#now", Static).update(Content("Now: finished" if not self._cancel else "Now: cancelled"))
+        self._ui(lambda: self.query_one("#now", Static).update(
+            Content("Now: finished" if not self._cancel else "Now: cancelled")))
         if not self._dry:
-            try:
-                self.write_notes()
-            except OSError as e:
-                self._log(f"Could not write notes: {e}", "error")
+            self._write_notes_quietly()
+        if not self.is_attached:
+            return
         await asyncio.sleep(0.8)
-        app.switch_screen(DoneScreen())
+        if not self.is_attached:
+            return
+        try:
+            app.switch_screen(DoneScreen())
+        except (NoMatches, ScreenStackError):
+            pass
 
     async def _finish_gnupg(self, item: Item, dest: str, keep_keyring: bool) -> tuple[bool, str]:
         if not hasattr(self.app.conn, "run"):
@@ -935,6 +1006,8 @@ class TransferScreen(Screen):
         except ConnError:
             pass
         self._running_row = None
+        if not self.is_attached:
+            return False
         self._log("Connection lost: waiting for the password to reconnect.", "warning")
         ok = await self.app.push_screen_wait(ReconnectModal(conn))
         if ok:
@@ -957,9 +1030,9 @@ class TransferScreen(Screen):
             self._log(f"✗ {item.name}: {err}", "error")
 
     async def _rsync(self, argv, item, done_bytes, size, bar) -> tuple[int, str]:
-        speed = self.query_one("#speed", Static)
-        eta = self.query_one("#eta", Static)
-        now = self.query_one("#now", Static)
+        speed, eta, now = self._w("#speed"), self._w("#eta"), self._w("#now")
+        if self._cancel or None in (speed, eta, now):
+            return 125, "cancelled"
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, stdin=asyncio.subprocess.DEVNULL,
@@ -977,33 +1050,44 @@ class TransferScreen(Screen):
                     errs.append(s)
 
         err_task = asyncio.create_task(read_err())
-        assert proc.stdout
-        buf = ""
-        last_ui = 0.0
-        while True:
-            chunk = await proc.stdout.read(4096)
-            if not chunk:
-                break
-            buf += chunk.decode(errors="replace")
-            parts = re.split(r"[\r\n]", buf)
-            buf = parts.pop()
-            for ln in parts:
-                if not ln.strip():
-                    continue
-                m = PROGRESS_RE.match(ln)
-                if m:
-                    cur = int(m.group(1).replace(",", ""))
-                    t = time.monotonic()
-                    if t - last_ui > 0.05:
-                        last_ui = t
-                        bar.update(progress=min(done_bytes + min(cur, size), self.total))
-                        speed.update(mk("Speed: [b]$s[/]  [dim]$p%[/]", s=m.group(3), p=m.group(2)))
-                        eta.update(mk("ETA: [b]$e[/]", e=m.group(4)))
-                else:
-                    now.update(mk("Now: [b]$n[/]", n=ln.strip()[-90:]))
-        await proc.wait()
-        await err_task
-        self._proc = None
+        try:
+            assert proc.stdout
+            buf = ""
+            last_ui = 0.0
+            while True:
+                chunk = await proc.stdout.read(4096)
+                if not chunk:
+                    break
+                buf += chunk.decode(errors="replace")
+                parts = re.split(r"[\r\n]", buf)
+                buf = parts.pop()
+                for ln in parts:
+                    if not ln.strip():
+                        continue
+                    m = PROGRESS_RE.match(ln)
+                    if m:
+                        cur = int(m.group(1).replace(",", ""))
+                        t = time.monotonic()
+                        if t - last_ui > 0.05:
+                            last_ui = t
+                            self._ui(bar.update, progress=min(done_bytes + min(cur, size), self.total))
+                            self._ui(speed.update, mk("Speed: [b]$s[/]  [dim]$p%[/]", s=m.group(3), p=m.group(2)))
+                            self._ui(eta.update, mk("ETA: [b]$e[/]", e=m.group(4)))
+                    else:
+                        self._ui(now.update, mk("Now: [b]$n[/]", n=ln.strip()[-90:]))
+            await proc.wait()
+            await err_task
+        finally:
+            # also runs on worker cancellation: never leave rsync/ssh behind
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await asyncio.shield(proc.wait())
+            if not err_task.done():
+                err_task.cancel()
+            self._proc = None
         return proc.returncode or 0, "\n".join(errs[-6:])
 
     # ---- notes ----
@@ -1055,11 +1139,20 @@ class TransferScreen(Screen):
             for r in risky:
                 L.append(f"- `{clean(r.path)}`: {r.dirty} dirty, {r.unpushed} unpushed, "
                          f"{r.remotes} remotes, {r.stashes} stashes")
-        fd = os.open(os.path.join(app.staging, "MIGRATION_NOTES.md"),
-                     os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write("\n".join(L) + "\n")
+        final = os.path.join(app.staging, "MIGRATION_NOTES.md")
+        tmp = final + ".tmp"   # written whole, then renamed: a kill mid-write never leaves truncated notes
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write("\n".join(L) + "\n")
+            os.replace(tmp, final)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
 
 class DoneScreen(Screen):

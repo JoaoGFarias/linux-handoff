@@ -12,8 +12,8 @@ from textual.content import Content
 from textual.message import Message
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
-from textual.widgets import (Button, DataTable, Footer, Label, Select, SelectionList, Static,
-                             TabbedContent, TabPane)
+from textual.widgets import (Button, DataTable, Footer, Input, Label, Select, SelectionList,
+                             Static, TabbedContent, TabPane)
 from textual.widgets.selection_list import Selection
 
 from .. import selection
@@ -27,6 +27,10 @@ TABS = [("overview", "Overview"), ("folders", "Folders"), ("dotfiles", "Dotfiles
 LABELS = dict(TABS)
 BIG_KB = 1024 * 1024  # 1 GB
 NAME_W = 34
+RENDER_LIMIT = 2000          # rows drawn per list; a/n/i still act on every match
+DEBOUNCE = 0.15
+FILTER_TABS = (*GROUPS, "packages", "git")
+_NONE, _MORE = "\x00none", "\x00more"   # disabled placeholder rows (never real keys)
 
 
 def _lit(s: str) -> str:
@@ -73,9 +77,18 @@ class _Tabs(TabbedContent):
         self.post_message(self.Ready())
 
 
+class _Filter(Input):
+    """One-line filter box. Esc clears it and hands focus back to the list."""
+    BINDINGS = [Binding("escape", "clear_filter", "Clear filter")]
+
+    def action_clear_filter(self) -> None:
+        self.screen.clear_filter(self.id.removeprefix("flt-"))
+
+
 class SelectScreen(Screen):
     BINDINGS = [
         Binding("ctrl+n", "continue", "Continue"),
+        Binding("slash", "focus_filter", "Filter"),
         Binding("a", "select_all", "All"),
         Binding("n", "select_none", "None"),
         Binding("i", "invert", "Invert"),
@@ -101,6 +114,11 @@ class SelectScreen(Screen):
     SelectScreen #restored.-empty { display: none; }
     SelectScreen #osline { height: auto; margin: 0 2; color: $text-muted; }
     SelectScreen #osline.-empty { display: none; }
+    SelectScreen .frow { height: 1; }
+    SelectScreen .frow Input { width: 1fr; height: 1; border: none; padding: 0 1; }
+    SelectScreen .fcount { width: auto; max-width: 70%; color: $text-muted; padding: 0 1; }
+    SelectScreen #conflict { height: auto; color: $warning; }
+    SelectScreen #conflict.-empty { display: none; }
     SelectScreen #pkgnote { height: auto; margin: 0 2; color: $warning; }
     SelectScreen #pkgnote.-empty { display: none; }
     SelectScreen #bar { height: 3; border: round $primary; background: $surface; padding: 0 2;
@@ -111,6 +129,7 @@ class SelectScreen(Screen):
 
     def compose(self) -> ComposeResult:
         inv = self.app.inv
+        self._init_model()
         yield StepBar(2)
         osline = self._osline()
         yield Static(osline, id="osline", classes="" if osline.plain else "-empty")
@@ -160,23 +179,24 @@ class SelectScreen(Screen):
                 "appdata": "Data from ~/.local/share (off by default; tick what you really need).",
                 "secrets": "SSH keys, GPG keyring, password store. Keys are copied with their original permissions.",
             }
-            yield Static(f"{hints[tid]}  [dim]a all · n none · i invert · space toggle[/]",
+            yield Static(f"{hints[tid]}  [dim]a all · n none · i invert · / filter · space toggle[/]",
                          classes="hint")
-            sl = SelectionList[str](*[Selection(_item_prompt(i), i.key, i.selected)
-                                       for i in inv.by_group(tid)], id=f"sl-{tid}")
-            yield sl
+            yield from self._frow(tid)
+            yield SelectionList[str](*self._options(tid), id=f"sl-{tid}")
             if not inv.by_group(tid):
                 yield Static("[dim]Nothing found here.[/]", classes="foot")
         elif tid == "packages":
             yield Static("Explicitly installed packages missing on this machine.  "
-                         "[dim]a all · n none · i invert[/]", classes="hint")
-            yield SelectionList[str](*[Selection(_pkg_prompt(p), p.name, p.selected)
-                                        for p in inv.pkgs], id="sl-packages")
+                         "[dim]a all · n none · i invert · / filter[/]", classes="hint")
+            yield Static("", id="conflict", classes="-empty")
+            yield from self._frow(tid)
+            yield SelectionList[str](*self._options(tid), id="sl-packages")
             yield Static(f"[dim]{inv.pkgs_installed} already installed here · "
                          f"{len(inv.pkgs_skipped)} skipped as system-level or unavailable[/]",
                          classes="foot")
         elif tid == "git":
             yield Static("Git repositories found on the old laptop.", classes="hint")
+            yield from self._frow(tid)
             yield DataTable(id="repos", cursor_type="row", zebra_stripes=False)
             yield Static("", id="legend")
 
@@ -260,44 +280,233 @@ class SelectScreen(Screen):
         # Explicit width: auto-width measures hidden-tab Content as ~0 and truncates the path.
         t.add_column("Repo", width=min(80, max([4, *(len(_lit(r.path)) + 2 for r in repos)])))
         t.add_columns("Uncommitted", "Unpushed", "Remote", "Stashes")
-        for r in repos:
-            path = r.path[len(home):].lstrip("/") or r.path if home and r.path.startswith(home) else r.path
-            path = "~/" + path if home and r.path.startswith(home) else path
-            tint = "$warning" if r.risky else ""
-
-            def cell(v, bad):
-                s = str(v)
-                return Content.from_markup(f"[b $warning]{s}[/]" if bad else f"[dim]{s}[/]")
-
-            t.add_row(Content.styled(_lit(path), tint) if tint else Content(_lit(path)),
-                      cell(r.dirty, r.dirty), cell(r.unpushed, r.unpushed),
-                      Content.from_markup("[b $warning]none[/]" if r.remotes == 0
-                                          else f"[dim]{r.remotes}[/]"),
-                      cell(r.stashes, r.stashes))
+        self._repo_rows = [(self._repo_path(r, home), r) for r in repos]
+        self._render_repos()
         n = sum(r.risky for r in repos)
         self.query_one("#legend", Static).update(
             f"[$warning]■[/] {n} of {len(repos)} repos need attention: commit/push these before "
             "wiping the old laptop. Git history is copied as part of the folder, but unpushed work "
             "is only safe once it lives on a remote." if n else
             "[$success]All repositories are clean and pushed.[/]")
+        for tid in FILTER_TABS:
+            self._update_counter(tid)
         self._refresh()
 
     def on_selection_list_selected_changed(self, ev: SelectionList.SelectedChanged) -> None:
+        tid = (ev.selection_list.id or "").removeprefix("sl-")
+        if tid in self._shown:
+            self._dirty.add(tid)
+        if not self._refresh_pending:      # a rebuild fires one event per row: coalesce them
+            self._refresh_pending = True
+            self.call_later(self._flush_events)
+
+    def _flush_events(self) -> None:
+        self._refresh_pending = False
+        dirty, self._dirty = self._dirty, set()
+        for tid in dirty:
+            self._sync(tid)
         self._refresh()
 
-    # ---- state -----------------------------------------------------------
-    def _lists(self) -> dict[str, SelectionList]:
-        return {g: self.query_one(f"#sl-{g}", SelectionList) for g in (*GROUPS, "packages")}
-
-    def _selected_items(self) -> list[Item]:
-        keys: set[str] = set()
+    # ---- model: the single source of truth for ticks ---------------------
+    def _init_model(self) -> None:
+        inv = self.app.inv
+        self._m = {"items": {i.key: bool(i.selected) for i in inv.items},
+                   "pkgs": {p.name: bool(p.selected) for p in inv.pkgs}}
+        self._ents: dict[str, list[tuple[str, str]]] = {}
+        self._objs: dict[str, dict] = {}
         for g in GROUPS:
-            keys.update(self.query_one(f"#sl-{g}", SelectionList).selected)
-        return [i for i in self.app.inv.items if i.key in keys]
+            its = inv.by_group(g)
+            self._ents[g] = [(i.key, f"{i.name} {i.note}".lower()) for i in its]
+            self._objs[g] = {i.key: i for i in its}
+        self._ents["packages"] = [(p.name, f"{p.name} {p.note} {p.kind}".lower()) for p in inv.pkgs]
+        self._objs["packages"] = {p.name: p for p in inv.pkgs}
+        self._q = {t: "" for t in FILTER_TABS}
+        self._matches = {t: [k for k, _ in self._ents[t]] for t in (*GROUPS, "packages")}
+        self._shown = {t: [] for t in (*GROUPS, "packages")}
+        self._ftimers: dict = {}
+        self._dirty: set[str] = set()
+        self._refresh_pending = False
+        self._repo_rows: list = []
+        self._repo_matches = 0
+
+    def _mdl(self, tid: str) -> dict[str, bool]:
+        return self._m["pkgs" if tid == "packages" else "items"]
+
+    def _prompt(self, tid: str, key: str) -> Content:
+        o = self._objs[tid][key]
+        return _pkg_prompt(o) if tid == "packages" else _item_prompt(o)
+
+    def _options(self, tid: str) -> list:
+        """Recompute the matches for `tid` and return the rows to draw (ticks come from the model)."""
+        q = self._q[tid].strip().lower()
+        ents = self._ents[tid]
+        matches = [k for k, h in ents if q in h] if q else [k for k, _ in ents]
+        self._matches[tid] = matches
+        shown = matches[:RENDER_LIMIT]
+        self._shown[tid] = shown
+        model = self._mdl(tid)
+        opts = [Selection(self._prompt(tid, k), k, model.get(k, False)) for k in shown]
+        if not matches and ents:
+            opts = [Selection(Content.styled("No matches", "dim"), _NONE, False, disabled=True)]
+        elif len(matches) > len(shown):
+            opts.append(Selection(Content.styled(
+                f"+{len(matches) - len(shown)} more, refine the filter", "dim"),
+                _MORE, False, disabled=True))
+        return opts
+
+    def _sync(self, tid: str) -> None:
+        """Write the widget's ticks back into the model (rendered rows only)."""
+        try:
+            sl = self.query_one(f"#sl-{tid}", SelectionList)
+        except NoMatches:
+            return
+        on = set(sl.selected)
+        model = self._mdl(tid)
+        for k in self._shown[tid]:
+            if k in model:
+                model[k] = k in on
+
+    def _sync_all(self) -> None:
+        for tid in self._shown:
+            self._sync(tid)
+
+    def _rebuild(self, tid: str, keep_view: bool = False, sync: bool = True) -> None:
+        try:
+            sl = self.query_one(f"#sl-{tid}", SelectionList)
+        except NoMatches:
+            return
+        if sync:
+            self._sync(tid)    # never lose a tick the model has not heard about yet
+        hl, sy = sl.highlighted, sl.scroll_y
+        opts = self._options(tid)
+        sl.clear_options()
+        sl.add_options(opts)
+        if keep_view and hl is not None and hl < len(opts):
+            sl.highlighted = hl
+            self.call_after_refresh(sl.scroll_to, y=sy, animate=False)
+        elif opts:
+            sl.highlighted = 0
+            self.call_after_refresh(sl.scroll_to, y=0, animate=False)
+        self._update_counter(tid)
+
+    # ---- filter ----------------------------------------------------------
+    @staticmethod
+    def _frow(tid: str) -> ComposeResult:
+        with Horizontal(classes="frow"):
+            yield _Filter(placeholder="/ to filter", id=f"flt-{tid}", select_on_focus=False)
+            yield Static("", id=f"cnt-{tid}", classes="fcount")
+
+    def _update_counter(self, tid: str) -> None:
+        if tid == "git":
+            m, total = self._repo_matches, len(self._repo_rows)
+        else:
+            m, total = len(self._matches[tid]), len(self._ents[tid])
+        shown = min(m, RENDER_LIMIT)
+        txt = f"{shown} of {total} shown"
+        if m > RENDER_LIMIT:
+            txt = (f"first {shown} of {m} matches shown ({total} total); "
+                   + ("a/n/i apply to all of them" if tid != "git" else "refine the filter"))
+        try:
+            self.query_one(f"#cnt-{tid}", Static).update(Content(txt))
+        except NoMatches:
+            pass
+
+    def _active_tid(self) -> str:
+        return self.query_one("#tabs", TabbedContent).active.removeprefix("tab-")
+
+    def action_focus_filter(self) -> None:
+        tid = self._active_tid()
+        if tid in FILTER_TABS:
+            self.query_one(f"#flt-{tid}", Input).focus()
+
+    @on(Input.Changed)
+    def _filter_changed(self, ev: Input.Changed) -> None:
+        iid = ev.input.id or ""
+        if not iid.startswith("flt-"):
+            return
+        ev.stop()
+        tid = iid.removeprefix("flt-")
+        old = self._ftimers.pop(tid, None)
+        if old is not None:
+            old.stop()
+        if ev.value == self._q[tid]:
+            return
+        self._ftimers[tid] = self.set_timer(DEBOUNCE, lambda: self._apply_filter(tid))
+
+    def _apply_filter(self, tid: str) -> None:
+        self._ftimers.pop(tid, None)
+        try:
+            val = self.query_one(f"#flt-{tid}", Input).value
+        except NoMatches:
+            return
+        if val == self._q[tid]:
+            return
+        self._q[tid] = val
+        self._redraw(tid)
+
+    def _redraw(self, tid: str, sync: bool = True) -> None:
+        if tid == "git":
+            self._render_repos()
+        else:
+            self._rebuild(tid, sync=sync)
+
+    def clear_filter(self, tid: str) -> None:
+        old = self._ftimers.pop(tid, None)
+        if old is not None:
+            old.stop()
+        inp = self.query_one(f"#flt-{tid}", Input)
+        had = bool(self._q[tid]) or bool(inp.value)
+        self._q[tid] = ""
+        inp.value = ""
+        if had:
+            self._redraw(tid)
+        target = "#repos" if tid == "git" else f"#sl-{tid}"
+        self.query_one(target).focus()
+
+    # ---- repos table -----------------------------------------------------
+    @staticmethod
+    def _repo_path(r, home: str) -> str:
+        path = r.path[len(home):].lstrip("/") or r.path if home and r.path.startswith(home) else r.path
+        return "~/" + path if home and r.path.startswith(home) else path
+
+    def _render_repos(self) -> None:
+        try:
+            t = self.query_one("#repos", DataTable)
+        except NoMatches:
+            return
+        q = self._q["git"].strip().lower()
+        rows = [(p, r) for p, r in self._repo_rows if q in p.lower()] if q else self._repo_rows
+        self._repo_matches = len(rows)
+        t.clear()
+
+        def cell(v, bad):
+            s = str(v)
+            return Content.from_markup(f"[b $warning]{s}[/]" if bad else f"[dim]{s}[/]")
+
+        for path, r in rows[:RENDER_LIMIT]:
+            tint = "$warning" if r.risky else ""
+            t.add_row(Content.styled(_lit(path), tint) if tint else Content(_lit(path)),
+                      cell(r.dirty, r.dirty), cell(r.unpushed, r.unpushed),
+                      Content.from_markup("[b $warning]none[/]" if r.remotes == 0
+                                          else f"[dim]{r.remotes}[/]"),
+                      cell(r.stashes, r.stashes))
+        if not rows and self._repo_rows:
+            t.add_row(Content.styled("No matches", "dim"), "", "", "", "")
+        elif len(rows) > RENDER_LIMIT:
+            t.add_row(Content.styled(f"+{len(rows) - RENDER_LIMIT} more, refine the filter", "dim"),
+                      "", "", "", "")
+        self._update_counter("git")
+
+    # ---- state -----------------------------------------------------------
+    def _selected_items(self) -> list[Item]:
+        self._sync_all()
+        m = self._m["items"]
+        return [i for i in self.app.inv.items if m.get(i.key)]
 
     def _selected_pkgs(self) -> list[Pkg]:
-        names = set(self.query_one("#sl-packages", SelectionList).selected)
-        return [p for p in self.app.inv.pkgs if p.name in names]
+        self._sync("packages")
+        m = self._m["pkgs"]
+        return [p for p in self.app.inv.pkgs if m.get(p.name)]
 
     def _refresh(self) -> None:
         inv = self.app.inv
@@ -305,35 +514,53 @@ class SelectScreen(Screen):
         kb = sum(i.size_kb for i in items)
         self.query_one("#summary", Static).update(Content.from_markup(
             f"[b]{len(items)}[/] items · [b $primary]{human(kb)}[/] to copy · [b]{len(pkgs)}[/] packages"))
-        tabs = self.query_one("#tabs", TabbedContent)
+        per: dict[str, int] = {}
+        for i in items:
+            per[i.group] = per.get(i.group, 0) + 1
+        left = sum(1 for p in inv.pkgs if p.note and not self._m["pkgs"].get(p.name))
         try:
+            self._conflict_banner(left)
+            tabs = self.query_one("#tabs", TabbedContent)
             for g in GROUPS:
-                n = len(self.query_one(f"#sl-{g}", SelectionList).selected)
-                tabs.get_tab(f"tab-{g}").label = f"{LABELS[g]} {n}/{len(inv.by_group(g))}"
-            tabs.get_tab("tab-packages").label = f"Packages {len(pkgs)}/{len(inv.pkgs)}"
+                tabs.get_tab(f"tab-{g}").label = f"{LABELS[g]} {per.get(g, 0)}/{len(inv.by_group(g))}"
+            tabs.get_tab("tab-packages").label = (f"Packages {len(pkgs)}/{len(inv.pkgs)}"
+                                                  + (f" ⚠{left}" if left else ""))
             risky = sum(r.risky for r in inv.repos)
             tabs.get_tab("tab-git").label = f"Git {risky}!" if risky else "Git"
         except NoMatches:   # tab strip not built yet: _Tabs.Ready triggers _populate -> _refresh
             return
 
+    def _conflict_banner(self, n: int) -> None:
+        b = self.query_one("#conflict", Static)
+        if n:
+            b.update(Content(
+                f"⚠ {n} package{'s' if n != 1 else ''} left out (conflict with installed ones). "
+                "Tick to try anyway; the installer skips real conflicts."))
+            b.remove_class("-empty")
+        else:
+            b.update("")
+            b.add_class("-empty")
+
     # ---- actions ---------------------------------------------------------
-    def _focused_list(self) -> SelectionList | None:
-        tid = self.query_one("#tabs", TabbedContent).active.removeprefix("tab-")
-        if tid in (*GROUPS, "packages"):
-            return self.query_one(f"#sl-{tid}", SelectionList)
-        return None
+    def _bulk(self, how: str) -> None:
+        tid = self._active_tid()
+        if tid not in (*GROUPS, "packages"):
+            return
+        self._sync(tid)
+        model = self._mdl(tid)
+        for k in self._matches[tid]:       # every match, rendered or not
+            model[k] = (True if how == "all" else False if how == "none" else not model[k])
+        self._rebuild(tid, keep_view=True, sync=False)
+        self._refresh()
 
     def action_select_all(self) -> None:
-        if (sl := self._focused_list()):
-            sl.select_all()
+        self._bulk("all")
 
     def action_select_none(self) -> None:
-        if (sl := self._focused_list()):
-            sl.deselect_all()
+        self._bulk("none")
 
     def action_invert(self) -> None:
-        if (sl := self._focused_list()):
-            sl.toggle_all()
+        self._bulk("invert")
 
     def action_quit(self) -> None:
         self.app.exit()
@@ -343,13 +570,15 @@ class SelectScreen(Screen):
         if app.default_selection is None:
             return
         selection.reset_to_defaults(app.inv, app.default_selection)
-        for g in GROUPS:
-            sl = self.query_one(f"#sl-{g}", SelectionList)
-            for it in app.inv.by_group(g):
-                (sl.select if it.selected else sl.deselect)(it.key)
-        sl = self.query_one("#sl-packages", SelectionList)
-        for p in app.inv.pkgs:
-            (sl.select if p.selected else sl.deselect)(p.name)
+        self._m = {"items": {i.key: bool(i.selected) for i in app.inv.items},
+                   "pkgs": {p.name: bool(p.selected) for p in app.inv.pkgs}}
+        for tid in FILTER_TABS:
+            old = self._ftimers.pop(tid, None)
+            if old is not None:
+                old.stop()
+            self._q[tid] = ""
+            self.query_one(f"#flt-{tid}", Input).value = ""
+            self._redraw(tid, sync=False)
         app.restored, app.sel_notice = None, ""
         b = self.query_one("#restored", Static)
         b.update("")

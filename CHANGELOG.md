@@ -2,6 +2,16 @@
 
 Versions follow [SemVer](https://semver.org/). Each tag is a tested state you can roll back to.
 
+## 0.3.0
+
+### Added
+- Filter on every Choose tab (Folders, Dotfiles, Config, App data, Secrets, Packages, Git): press `/`, type to
+  filter live, `Esc` clears. The `a`/`n`/`i` keys act on the visible matches only, `r` resets everything and clears
+  the filters. Ticks live in a model, so items hidden by a filter keep their state and are still reviewed and
+  saved. Very long lists draw the first 2,000 matches; bulk keys still apply to all matches.
+- Conflict warning above the Packages list, plus a `⚠N` badge on the tab, counting packages left out because they
+  conflict with what is installed here. Both update live as you tick.
+
 ## 0.2.0
 
 ### Added

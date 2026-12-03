@@ -17,6 +17,19 @@ automatically and can be overridden.
 3. **Choose** what to move, in tabs: folders, dotfiles, `~/.config`, app data, keys/secrets, packages, and a git-safety report
    (uncommitted work, unpushed commits, repos with no remote). Things that already exist here, or that the new system provisions
    itself (e.g. Omarchy-managed configs), start unticked.
+
+   | Key | Action |
+   |---|---|
+   | `/` | focus the filter box of the current tab (case-insensitive match on name and note; packages also match `aur`/`repo`) |
+   | `Esc` (in the filter box) | clear the filter and go back to the list |
+   | `a` / `n` / `i` | tick all / none / invert, for the items currently shown by the filter (all matches, even beyond the first 2,000 drawn) |
+   | `r` | reset to the defaults and clear every filter |
+   | `Ctrl+N` / `Ctrl+Q` | review and continue / quit |
+
+   Filtering never loses a tick: items you ticked and then hid are still copied, and the filter text is never saved.
+   Packages left out because they conflict with what is installed here are flagged by a warning above the Packages list
+   and a badge on the tab (for example `Packages 83/87 ⚠4`); tick one to install it anyway (the installer still
+   refuses real conflicts and skips them).
 4. **Review** and pick where files go: *smart* (folders & keys in place, configs to a staging dir), *staging only*, or *in place*.
    Existing files are never overwritten.
 5. **Transfer** with live progress, then get `MIGRATION_NOTES.md` (package lists, services to port to systemd, risky repos, failures)
