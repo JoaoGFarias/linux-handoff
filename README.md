@@ -43,7 +43,8 @@ The TUI follows your live Omarchy theme colours if present, otherwise a dark def
 
 Requirements:
 
-- **Old laptop (source):** an SSH server, `rsync`, and a POSIX shell. No Python needed there.
+- **Old laptop (source):** an SSH server, `rsync`, and a POSIX shell. No Python needed there (see
+  [Prepare the old laptop](#prepare-the-old-laptop)).
 - **This machine (target):** Python ≥ 3.13 (with [uv](https://docs.astral.sh/uv/)), `ssh`, `rsync` ≥ 3.2.5, and `sudo` for the
   optional package install.
 - Both machines on the same network.
@@ -68,8 +69,46 @@ linux-handoff --source-os debian --target-os fedora
 Upgrade later with `uv tool upgrade linux-handoff` (or `pipx upgrade linux-handoff`). To run from a checkout instead:
 `git clone https://github.com/JoaoGFarias/linux-handoff && cd linux-handoff && uv run linux-handoff --dry-run`.
 
-On the old laptop make sure sshd is running, e.g. `sudo systemctl start sshd`, `sudo rc-service sshd start` (OpenRC) or
-`sudo sv up sshd` (runit).
+## Prepare the old laptop
+
+This starts a **temporary SSH server** to copy from. Press Ctrl-C and it is gone: your SSH configuration is not edited
+and no service is enabled. It shows the user, address, port and host-key fingerprint to use on the new machine.
+
+**With linux-handoff on the old laptop** (needs uv or pipx there):
+
+```sh
+uv tool install linux-handoff
+linux-handoff prepare-source
+```
+
+**Without Python:** the same thing as a plain `sh` script. Download it, read it, then run it (don't pipe it into `sh`;
+it refuses):
+
+```sh
+curl -fLO https://raw.githubusercontent.com/JoaoGFarias/linux-handoff/v0.5.0/src/linux_handoff/prepare-source.sh
+less prepare-source.sh
+sh prepare-source.sh
+```
+
+No network on the old laptop? On the new one, `linux-handoff prepare-source --write prepare-source.sh` saves a copy for a
+USB stick.
+
+| Option | Meaning |
+|---|---|
+| `--from ADDRESS` | only accept logins from the new laptop's address (recommended) |
+| `--port N` | use another port (default 22; the network scan on the new machine only looks at 22) |
+| `--user NAME` | account to log in to (default: you) |
+| `--check` | report what is installed and listening; change nothing |
+
+What it asks before doing: installing an SSH server or `rsync` (they stay installed), creating a host key if there is
+none (it stays), opening the port in `ufw` or `firewalld` (closed again on exit), and starting the server.
+
+**While it runs, anyone on the same network who knows your password can log in.** Use a network you trust and a password
+that is hard to guess. If an SSH server is already listening, the script changes nothing and just shows the details.
+After a crash or power cut the temporary server does not come back, but a `ufw` rule may remain (`sudo ufw status`).
+
+Tested with a real `sshd` in containers (Arch, Debian, Ubuntu, Fedora, Alpine, Void, openSUSE Leap). Containers have no
+init system, firewall or SELinux enforcement, so those parts are only tested against stand-ins.
 
 ## Supported systems
 

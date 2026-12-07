@@ -15,7 +15,9 @@ def _staging(v: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="linux-handoff",
-        description="Migrate an old Linux laptop (home dir + package list) to this machine over SSH")
+        description="Migrate an old Linux laptop (home dir + package list) to this machine over SSH",
+        epilog="On the OLD laptop, 'linux-handoff prepare-source' sets up the SSH server to copy from "
+               "(see 'linux-handoff prepare-source --help').")
     ap.add_argument("--demo", action="store_true", help="treat THIS machine as the old laptop (no SSH), for trying the UI")
     ap.add_argument("--staging", default="~/old-laptop", type=_staging, help="staging directory for copied files")
     ap.add_argument("--dry-run", action="store_true", help="run rsync with -n: show what would be copied, change nothing")
@@ -53,6 +55,10 @@ def _list_os(profiles) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["prepare-source"]:
+        from .source_setup import run
+        run(sys.argv[2:])
+        return
     parser = build_parser()
     args = parser.parse_args()
     sel_path = os.path.abspath(os.path.expanduser(args.selection)) if args.selection else None

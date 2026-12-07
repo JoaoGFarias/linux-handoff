@@ -7,5 +7,5 @@ zypper_install() {
   zypper --non-interactive --gpg-auto-import-keys refresh --force || true
   zypper --non-interactive install --no-recommends "$@"
 }
-retry zypper_install openssh-server openssh-clients rsync python3 curl ca-certificates git tar gzip procps bash
+retry zypper_install openssh-server openssh-clients rsync sudo python3 curl ca-certificates git tar gzip procps bash
 link_sshd; install_uv; report

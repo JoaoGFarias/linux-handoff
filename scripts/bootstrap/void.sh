@@ -5,5 +5,6 @@
 xbps-install -Syu xbps || true
 retry xbps-install -Syu
 # gzip/tar: the image has no gzip, and tar (used by uv's installer and actions) needs it.
-retry xbps-install -y openssh rsync python3 curl ca-certificates git procps-ng bash tar gzip
+retry xbps-install -y openssh rsync sudo python3 curl ca-certificates git procps-ng bash tar gzip shadow
+[ -f /etc/shadow ] || pwconv   # the image ships without shadow, so passwords could not be set
 link_sshd; install_uv; report

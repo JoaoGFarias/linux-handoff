@@ -1,6 +1,6 @@
 [project]
 name = "linux-handoff"
-version = "0.4.0"
+version = "0.5.0"
 description = "Interactive TUI to move your files, configs, keys and packages from an old Linux machine to a new one over SSH + rsync"
 license = "MIT"
 license-files = ["LICENSE"]

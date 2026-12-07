@@ -14,4 +14,5 @@ $ENGINE run --rm -v "$ROOT":/src:ro,Z "$IMAGE" sh -c '
   sh scripts/bootstrap/'"$FAMILY"'.sh
   export PATH="$HOME/.local/bin:$PATH"
   uv sync && uv run pytest -q -p no:cacheprovider "$@"
+  LINUX_HANDOFF_PREPARE=1 uv run pytest -q -p no:cacheprovider tests/integration/test_prepare_source_real.py
 ' sh "$@"

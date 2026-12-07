@@ -46,7 +46,7 @@ class HostKeyModal(ModalScreen[bool]):
             yield Static(Content.assemble("Fingerprint: ", (clean(self._fp), "b")), id="hk-fp")
             yield Static(
                 "This machine has never connected to this host. Compare the fingerprint above "
-                "with the one printed on the OLD laptop by running:\n\n"
+                "with the one shown on the OLD laptop by prepare-source, or by running:\n\n"
                 "    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\n\n"
                 "Only trust it if they match; otherwise someone on the network may be "
                 "impersonating it.")

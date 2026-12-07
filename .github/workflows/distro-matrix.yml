@@ -55,6 +55,11 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           uv sync
           uv run pytest -q
+      - name: prepare-source with a real sshd
+        shell: sh
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          LINUX_HANDOFF_PREPARE=1 uv run pytest -q tests/integration/test_prepare_source_real.py
 
   # Images whose minimal userland cannot serve as a GitHub `container:` job (no sh/node, flaky mirrors:
   # opensuse/tumbleweed failed with "exec: sh: executable file not found"): run them with plain `docker run`

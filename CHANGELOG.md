@@ -2,6 +2,13 @@
 
 Versions follow [SemVer](https://semver.org/). Each tag is a tested state you can roll back to.
 
+## 0.5.0
+
+### Added
+- `linux-handoff prepare-source`, run on the old laptop: starts a temporary SSH server that Ctrl-C removes, after
+  checking for `sshd`/`rsync` and offering to install them. It shows the address and host-key fingerprint to use.
+- The same as a plain POSIX `sh` script for old laptops without Python (`prepare-source --write PATH` saves a copy).
+
 ## 0.4.0
 
 ### Changed
