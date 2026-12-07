@@ -99,7 +99,6 @@ show_details() {
 SSHD=$(find_bin sshd) || SSHD=""
 RSYNC=0
 have rsync && RSYNC=1
-ME=${WHO:-$(id -un 2>/dev/null)}
 
 if [ "$CHECK" = 1 ]; then
   if [ -n "$SSHD" ]; then say "sshd: found"; else say "sshd: missing"; fi
@@ -110,6 +109,12 @@ if [ "$CHECK" = 1 ]; then
   exit 0
 fi
 
+# The account the new laptop will log in to.
+if [ "$(id -u)" = 0 ]; then WHO=${WHO:-${SUDO_USER:-${DOAS_USER:-}}}; else WHO=${WHO:-$(id -un)}; fi
+{ [ -n "$WHO" ] && [ "$WHO" != root ]; } || bad "run this as your normal user, or pass --user NAME (not root)"
+case $WHO in -*|*[!A-Za-z0-9._-]*) bad "invalid user name" ;; esac
+id "$WHO" >/dev/null 2>&1 || bad "there is no user called $WHO"
+
 # An SSH server that is already running needs no root and no changes.
 use_running_server() {
   fp=$(served_fingerprint)
@@ -117,7 +122,7 @@ use_running_server() {
   [ -n "$fp" ] || die "port $PORT is in use, but not by an SSH server I can read. Try --port 2222."
   say "An SSH server is already listening on port $PORT. It was left as it is."
   [ -z "$FROM" ] || say "(--from does not apply to a server that was already running.)"
-  show_details "$ME" "$fp"
+  show_details "$WHO" "$fp"
   say "  If the password is refused, that server may only accept keys."
   exit 0
 }
@@ -166,19 +171,14 @@ if [ "$(id -u)" != 0 ]; then
   [ -f "$0" ] || die "save this script to a file first, then run: sh prepare-source.sh"
   elevate=""
   if have sudo; then elevate=sudo; elif have doas; then elevate=doas; fi
-  [ -n "$elevate" ] || die "root is needed: run this as root with --user $ME"
+  [ -n "$elevate" ] || die "root is needed: run this as root with --user $WHO"
   say "Starting an SSH server needs root; $elevate may ask for your password."
-  set -- --port "$PORT" --user "$ME"
+  set -- --port "$PORT" --user "$WHO"
   [ -z "$FROM" ] || set -- "$@" --from "$FROM"
   [ "$INSTALL" = 0 ] || set -- "$@" --install
   [ "$VIA_COMMAND" = 0 ] || set -- "$@" --via-command
   exec "$elevate" sh "$0" "$@"
 fi
-WHO=${WHO:-${SUDO_USER:-${DOAS_USER:-}}}
-ME=$WHO
-{ [ -n "$WHO" ] && [ "$WHO" != root ]; } || bad "run this as your normal user, or pass --user NAME (not root)"
-case $WHO in -*|*[!A-Za-z0-9._-]*) bad "invalid user name" ;; esac
-id "$WHO" >/dev/null 2>&1 || bad "there is no user called $WHO"
 
 # ---------------------------------------------------------------- install what is missing
 if [ -n "$missing" ]; then

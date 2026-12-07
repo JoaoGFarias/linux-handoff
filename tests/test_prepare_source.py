@@ -341,3 +341,13 @@ def test_running_server_without_rsync_installs_only_rsync_and_keeps_the_server(b
     assert box.calls("apt-get") == ["apt-get install rsync"]
     assert not box.calls("systemctl")  # never touch the service that was already there
     assert "already listening" in r.stdout and "SHA256:" in r.stdout
+
+
+@pytest.mark.parametrize("args", [(), ("--user", "root"), ("--user", "nobody-here")])
+def test_bad_user_is_refused_even_when_a_server_is_already_running(box, args):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        r = box.run("--port", str(s.getsockname()[1]), *args)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "password" not in r.stdout
