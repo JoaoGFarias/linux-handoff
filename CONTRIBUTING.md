@@ -45,3 +45,9 @@ if CI actually ran it.
 
 Small, readable, no new runtime dependencies without discussion. New workflows may only use `actions/checkout`,
 `astral-sh/setup-uv` and `actions/setup-python`, and must not send data to third-party services.
+
+## Releasing
+
+Pushing a `vX.Y.Z` tag runs `.github/workflows/publish.yml`, which tests it and uploads it to
+[PyPI](https://pypi.org/project/linux-handoff/) (the one exception to the rule above). A version cannot be uploaded
+twice, so tag only a state whose CI is already green, with the same version in `pyproject.toml`.
