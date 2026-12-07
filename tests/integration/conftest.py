@@ -1,7 +1,7 @@
 """Fixtures for the cross-distro migration tests (run by scripts/migration_matrix.sh).
 
-Everything here is skipped unless ARTIX_MIGRATE_INTEGRATION=1, so a plain `pytest` run is unaffected.
-The harness provides: ARTIX_MIGRATE_SOURCE_HOST / _USER / _KEY (and optionally _PORT), ARTIX_MIGRATE_KNOWN_HOSTS
+Everything here is skipped unless LINUX_HANDOFF_INTEGRATION=1, so a plain `pytest` run is unaffected.
+The harness provides: LINUX_HANDOFF_SOURCE_HOST / _USER / _KEY (and optionally _PORT), LINUX_HANDOFF_KNOWN_HOSTS
 (a known_hosts file OUTSIDE $HOME, because tests/conftest.py redirects HOME per test), and the *_DISTRO / SIMULATED
 labels. The `conn` fixture installs that file at conn.known_hosts_path() after the redirect.
 """
@@ -13,25 +13,25 @@ import shutil
 
 import pytest
 
-from artix_migrate.conn import Conn, ConnError, known_hosts_path
+from linux_handoff.conn import Conn, ConnError, known_hosts_path
 
-ENABLED = os.environ.get("ARTIX_MIGRATE_INTEGRATION") == "1"
+ENABLED = os.environ.get("LINUX_HANDOFF_INTEGRATION") == "1"
 skip_unless_integration = pytest.mark.skipif(
-    not ENABLED, reason="set ARTIX_MIGRATE_INTEGRATION=1 (see docs/TESTING.md, scripts/migration_matrix.sh)")
+    not ENABLED, reason="set LINUX_HANDOFF_INTEGRATION=1 (see docs/TESTING.md, scripts/migration_matrix.sh)")
 
 SOURCE_HOME = "/home/alice"
 
 
 def _env(name: str, default: str | None = None) -> str:
-    v = os.environ.get(f"ARTIX_MIGRATE_{name}", default)
+    v = os.environ.get(f"LINUX_HANDOFF_{name}", default)
     if v is None:
-        pytest.skip(f"ARTIX_MIGRATE_{name} not set")
+        pytest.skip(f"LINUX_HANDOFF_{name} not set")
     return v
 
 
 @pytest.fixture
 def labels():
-    return {k: os.environ.get(f"ARTIX_MIGRATE_{k}", "") for k in ("SOURCE_DISTRO", "TARGET_DISTRO", "SIMULATED")}
+    return {k: os.environ.get(f"LINUX_HANDOFF_{k}", "") for k in ("SOURCE_DISTRO", "TARGET_DISTRO", "SIMULATED")}
 
 
 @pytest.fixture

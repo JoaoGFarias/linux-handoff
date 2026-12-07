@@ -2,10 +2,10 @@
 import pytest
 from textual.widgets import Button, Input, Static
 
-from artix_migrate.app import MigrateApp
-from artix_migrate.conn import ConnError
-from artix_migrate.screens import connect as C
-from artix_migrate.screens.connect import ConnectScreen
+from linux_handoff.app import MigrateApp
+from linux_handoff.conn import ConnError
+from linux_handoff.screens import connect as C
+from linux_handoff.screens.connect import ConnectScreen
 
 CALLS: list = []
 

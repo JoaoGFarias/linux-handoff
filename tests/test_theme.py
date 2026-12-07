@@ -1,4 +1,4 @@
-import artix_migrate.theme as T
+import linux_handoff.theme as T
 
 
 def test_alias():

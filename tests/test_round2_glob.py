@@ -6,7 +6,7 @@ import pytest
 
 from tests.helpers import run_guarded
 
-from artix_migrate.conn import Conn, escape_rsync_remote_path
+from linux_handoff.conn import Conn, escape_rsync_remote_path
 
 NAMES = ["Photos [2020]", "Q?", "*", "back\\slash", "plain"]
 

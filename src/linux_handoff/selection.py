@@ -46,7 +46,7 @@ class Applied:
 
 def default_path() -> str:
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "artix-migrate", "selection.json")
+    return os.path.join(base, "linux-handoff", "selection.json")
 
 
 def _item_key_ok(k) -> bool:
@@ -71,7 +71,7 @@ def save_selection(inv, mode: str = "smart", host: str = "", user: str = "", por
     path = path or default_path()
     d = os.path.dirname(path)
     os.makedirs(d, mode=0o700, exist_ok=True)
-    if os.path.basename(d) == "artix-migrate" and not os.path.islink(d):
+    if os.path.basename(d) == "linux-handoff" and not os.path.islink(d):
         os.chmod(d, 0o700)
     data = {
         "version": VERSION,

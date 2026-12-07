@@ -2,10 +2,10 @@
 import time
 import tracemalloc
 
-from artix_migrate import conn as C
-from artix_migrate import inventory as I
-from artix_migrate.conn import Conn
-from artix_migrate.sanitize import safe_pkg
+from linux_handoff import conn as C
+from linux_handoff import inventory as I
+from linux_handoff.conn import Conn
+from linux_handoff.sanitize import safe_pkg
 
 from .test_inventory import home  # noqa: F401
 

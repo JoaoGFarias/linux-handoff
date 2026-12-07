@@ -4,11 +4,11 @@ import time
 import pytest
 from textual.widgets import DataTable, Input, SelectionList, Static, TabbedContent
 
-from artix_migrate import selection as S
-from artix_migrate.app import MigrateApp
-from artix_migrate.inventory import Inventory, Item, Pkg, Repo
-from artix_migrate.screens import select as SEL
-from artix_migrate.screens.select import ReviewModal, SelectScreen
+from linux_handoff import selection as S
+from linux_handoff.app import MigrateApp
+from linux_handoff.inventory import Inventory, Item, Pkg, Repo
+from linux_handoff.screens import select as SEL
+from linux_handoff.screens.select import ReviewModal, SelectScreen
 from tests.test_selection_ui import wait_for, select_ready, _home  # noqa: F401  (autouse fixture)
 from tests.test_ui_untrusted import screen_text, check_clean
 

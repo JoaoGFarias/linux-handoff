@@ -104,11 +104,11 @@ def make_conn_tmpdir() -> str:
     base = os.environ.get("XDG_RUNTIME_DIR")
     if base and not (os.path.isdir(base) and os.access(base, os.W_OK | os.X_OK)):
         base = None
-    if base and len(base) + len("/artix-migrate-XXXXXXXX") > _SOCK_BUDGET:
+    if base and len(base) + len("/linux-handoff-XXXXXXXX") > _SOCK_BUDGET:
         base = None
     d = ""
     try:
-        d = tempfile.mkdtemp(prefix="artix-migrate-", dir=base)
+        d = tempfile.mkdtemp(prefix="linux-handoff-", dir=base)
     except OSError:
         pass
     if not d or len(d) > _SOCK_BUDGET:

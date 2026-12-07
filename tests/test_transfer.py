@@ -11,12 +11,12 @@ from types import SimpleNamespace
 import pytest
 from textual.widgets import Static
 
-from artix_migrate.app import MigrateApp
-from artix_migrate.conn import Conn
-from artix_migrate.distros import get_profile
-from artix_migrate.inventory import Item, Pkg
-from artix_migrate.screens import transfer as T
-from artix_migrate.screens.transfer import DoneScreen, TransferScreen
+from linux_handoff.app import MigrateApp
+from linux_handoff.conn import Conn
+from linux_handoff.distros import get_profile
+from linux_handoff.inventory import Item, Pkg
+from linux_handoff.screens import transfer as T
+from linux_handoff.screens.transfer import DoneScreen, TransferScreen
 
 MODES = ("smart", "staging", "inplace")
 GROUPS = ("folders", "secrets", "config", "dotfiles", "appdata")
@@ -336,7 +336,7 @@ async def test_resume_hint(tmp_path):
 
 
 # ------------------------------------------------------------------ keep-alive incident / reconnect modal
-from artix_migrate.conn import ConnError, ConnLost  # noqa: E402
+from linux_handoff.conn import ConnError, ConnLost  # noqa: E402
 
 
 class ScriptedConn(FakeConn):

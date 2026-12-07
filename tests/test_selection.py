@@ -5,8 +5,8 @@ import stat
 
 import pytest
 
-from artix_migrate import selection as S
-from artix_migrate.inventory import Inventory, Item, Pkg
+from linux_handoff import selection as S
+from linux_handoff.inventory import Inventory, Item, Pkg
 
 
 @pytest.fixture(autouse=True)
@@ -26,12 +26,12 @@ def make_inv(host="old"):
 
 
 def test_default_path_uses_xdg(tmp_path):
-    assert S.default_path() == str(tmp_path / "xdg" / "artix-migrate" / "selection.json")
+    assert S.default_path() == str(tmp_path / "xdg" / "linux-handoff" / "selection.json")
 
 
 def test_default_path_falls_back_to_home(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_CONFIG_HOME")
-    assert S.default_path() == str(tmp_path / "home" / ".config" / "artix-migrate" / "selection.json")
+    assert S.default_path() == str(tmp_path / "home" / ".config" / "linux-handoff" / "selection.json")
 
 
 def test_round_trip_and_modes(tmp_path):
@@ -173,8 +173,8 @@ def test_custom_path(tmp_path):
 # ---- source/target OS ids (optional, untrusted) ----
 def test_os_ids_roundtrip(tmp_path):
     import json
-    from artix_migrate import selection as S
-    from artix_migrate.inventory import Inventory
+    from linux_handoff import selection as S
+    from linux_handoff.inventory import Inventory
     p = str(tmp_path / "s.json")
     S.save_selection(Inventory(hostname="h"), "smart", path=p, source_os="debian", target_os="fedora")
     assert json.load(open(p))["source_os"] == "debian"
@@ -184,7 +184,7 @@ def test_os_ids_roundtrip(tmp_path):
 
 def test_old_file_without_os_ids_loads(tmp_path):
     import json
-    from artix_migrate import selection as S
+    from linux_handoff import selection as S
     p = tmp_path / "s.json"
     p.write_text(json.dumps({"version": 1, "hostname": "h", "items": [], "pkgs": []}))
     sel = S.load_selection(str(p))
@@ -193,7 +193,7 @@ def test_old_file_without_os_ids_loads(tmp_path):
 
 def test_hostile_os_ids_dropped(tmp_path):
     import json
-    from artix_migrate import selection as S
+    from linux_handoff import selection as S
     p = tmp_path / "s.json"
     for bad in ("../x", "A" * 100, "a b", "\x1b[2J", 5, ["debian"], None, ""):
         p.write_text(json.dumps({"version": 1, "hostname": "h", "source_os": bad, "target_os": bad}))
@@ -203,8 +203,8 @@ def test_hostile_os_ids_dropped(tmp_path):
 
 def test_save_skips_invalid_os_ids(tmp_path):
     import json
-    from artix_migrate import selection as S
-    from artix_migrate.inventory import Inventory
+    from linux_handoff import selection as S
+    from linux_handoff.inventory import Inventory
     p = str(tmp_path / "s.json")
     S.save_selection(Inventory(hostname="h"), path=p, source_os="bad id", target_os="")
     d = json.load(open(p))
@@ -216,7 +216,7 @@ def test_system_probe_hostname_without_hostname_binary(tmp_path):
     host or the saved selection (matched by hostname) silently never restores."""
     import shutil
     import subprocess
-    from artix_migrate.inventory import SYSTEM_CMD
+    from linux_handoff.inventory import SYSTEM_CMD
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "uname").symlink_to(shutil.which("uname"))   # deliberately no `hostname`

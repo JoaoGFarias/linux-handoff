@@ -14,13 +14,13 @@ def _staging(v: str) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="artix-migrate",
+        prog="linux-handoff",
         description="Migrate an old Linux laptop (home dir + package list) to this machine over SSH")
     ap.add_argument("--demo", action="store_true", help="treat THIS machine as the old laptop (no SSH), for trying the UI")
     ap.add_argument("--staging", default="~/old-laptop", type=_staging, help="staging directory for copied files")
     ap.add_argument("--dry-run", action="store_true", help="run rsync with -n: show what would be copied, change nothing")
     ap.add_argument("--fresh", action="store_true", help="ignore (do not load) any saved selection; new choices are still saved")
-    ap.add_argument("--selection", default=None, metavar="PATH", help="use this selection file instead of ~/.config/artix-migrate/selection.json")
+    ap.add_argument("--selection", default=None, metavar="PATH", help="use this selection file instead of ~/.config/linux-handoff/selection.json")
     ap.add_argument("--resume", action="store_true", help="after the scan, skip selecting and go straight to the review with the saved selection")
     ap.add_argument("--forget", action="store_true", help="delete the saved selection and exit")
     ap.add_argument("--source-os", default=None, metavar="ID",
@@ -28,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--target-os", default=None, metavar="ID",
                     help="OS of THIS machine: a profile id (see --list-os) or 'auto' to detect (default: config file, else auto)")
     ap.add_argument("--config", default=None, metavar="PATH",
-                    help="config file with OS defaults and custom profiles (default: ~/.config/artix-migrate/config.toml)")
+                    help="config file with OS defaults and custom profiles (default: ~/.config/linux-handoff/config.toml)")
     ap.add_argument("--list-os", action="store_true", help="list the supported OS profile ids and exit")
     return ap
 
@@ -65,7 +65,7 @@ def main() -> None:
         config = distros.load_config(args.config)
     except distros.ConfigError as e:
         from .sanitize import clean
-        print(f"artix-migrate: error: {clean(' '.join(str(e).split()))}", file=sys.stderr)
+        print(f"linux-handoff: error: {clean(' '.join(str(e).split()))}", file=sys.stderr)
         sys.exit(2)
     profiles = distros.list_profiles(config.profiles)
     if args.list_os:

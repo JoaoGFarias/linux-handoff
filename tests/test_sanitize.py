@@ -1,5 +1,5 @@
 import pytest
-from artix_migrate.sanitize import clean, inside, safe_host, safe_name, safe_pkg
+from linux_handoff.sanitize import clean, inside, safe_host, safe_name, safe_pkg
 
 
 @pytest.mark.parametrize("n", ["", ".", "..", "a/b", "../../.bashrc", "/etc/passwd", "a\nb", "a\tb",
@@ -45,11 +45,11 @@ def test_inside_blocks_traversal_and_symlink(tmp_path):
 @pytest.mark.parametrize("u", ["$(id)", "`id`", "a;b", "a|b", "a&b", "a b", "-x", "a@b", "a:b", "a\nb",
                                "a'b", 'a"b', "a*", "a\\b", "", "x" * 65])
 def test_safe_user_rejects(u):
-    from artix_migrate.sanitize import safe_user
+    from linux_handoff.sanitize import safe_user
     assert not safe_user(u)
 
 
 @pytest.mark.parametrize("u", ["alice", "old_guy", "a.b-c", "user1", "_svc"])
 def test_safe_user_accepts(u):
-    from artix_migrate.sanitize import safe_user
+    from linux_handoff.sanitize import safe_user
     assert safe_user(u)

@@ -2,13 +2,13 @@
 import pytest
 from textual.widgets import Button, Input, Select, TabbedContent
 
-import artix_migrate.inventory as inventory
-from artix_migrate import distros
-from artix_migrate.app import MigrateApp
-from artix_migrate.inventory import Inventory, Item, Pkg, Repo
-from artix_migrate.screens import connect as C
-from artix_migrate.screens.connect import ConnectScreen, ScanScreen
-from artix_migrate.screens.select import ReviewModal, SelectScreen
+import linux_handoff.inventory as inventory
+from linux_handoff import distros
+from linux_handoff.app import MigrateApp
+from linux_handoff.inventory import Inventory, Item, Pkg, Repo
+from linux_handoff.screens import connect as C
+from linux_handoff.screens.connect import ConnectScreen, ScanScreen
+from linux_handoff.screens.select import ReviewModal, SelectScreen
 
 from .test_ui_untrusted import screen_text
 

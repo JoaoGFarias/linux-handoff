@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from artix_migrate.distros import get_profile
-from artix_migrate.inventory import Pkg
-from artix_migrate.screens import transfer as T
+from linux_handoff.distros import get_profile
+from linux_handoff.inventory import Pkg
+from linux_handoff.screens import transfer as T
 
 CONFLICT = (
     "resolving dependencies...\n"

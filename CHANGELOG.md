@@ -2,6 +2,15 @@
 
 Versions follow [SemVer](https://semver.org/). Each tag is a tested state you can roll back to.
 
+## 0.4.0
+
+### Changed
+- Renamed from `artix-migrate` to `linux-handoff`: it works across Linux distributions, not just Artix. The command,
+  Python package (`linux_handoff`), config directory (`~/.config/linux-handoff/`) and test environment variables
+  (`LINUX_HANDOFF_*`) all follow the new name. Move `~/.config/artix-migrate/` to `~/.config/linux-handoff/` to keep a
+  saved selection or config.
+- Published on PyPI: `uv tool install linux-handoff` or `pipx install linux-handoff`.
+
 ## 0.3.0
 
 ### Added

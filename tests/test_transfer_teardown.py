@@ -7,9 +7,9 @@ import uuid
 
 import pytest
 
-from artix_migrate.inventory import Item
-from artix_migrate.screens import transfer as T
-from artix_migrate.screens.transfer import TransferScreen
+from linux_handoff.inventory import Item
+from linux_handoff.screens import transfer as T
+from linux_handoff.screens.transfer import TransferScreen
 
 from .test_transfer import FakeConn, make_app
 

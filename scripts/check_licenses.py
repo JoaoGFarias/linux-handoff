@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Fail if any installed RUNTIME dependency of artix-migrate is not under a permissive license.
+"""Fail if any installed RUNTIME dependency of linux-handoff is not under a permissive license.
 
-Walks the Requires-Dist tree of the `artix-migrate` distribution with importlib.metadata (extras and
+Walks the Requires-Dist tree of the `linux-handoff` distribution with importlib.metadata (extras and
 dev dependency groups are not followed), reads each distribution's license metadata and checks it
 against an allowlist. Run inside the project environment:  uv run python scripts/check_licenses.py
 Exit codes: 0 all allowed, 1 a disallowed/unknown license, 2 root distribution not installed.
@@ -12,7 +12,7 @@ import re
 import sys
 from importlib import metadata
 
-ROOT = "artix-migrate"
+ROOT = "linux-handoff"
 
 # Normalised (lowercase) SPDX ids / common spellings of permissive licenses.
 ALLOWED = {

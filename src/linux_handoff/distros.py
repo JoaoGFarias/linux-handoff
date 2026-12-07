@@ -355,10 +355,10 @@ class Config:
 
 
 def default_config_path() -> Path:
-    """$XDG_CONFIG_HOME/artix-migrate/config.toml (if absolute), else ~/.config/artix-migrate/config.toml."""
+    """$XDG_CONFIG_HOME/linux-handoff/config.toml (if absolute), else ~/.config/linux-handoff/config.toml."""
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
     base = Path(xdg) if xdg and os.path.isabs(xdg) else Path.home() / ".config"
-    return base / "artix-migrate" / "config.toml"
+    return base / "linux-handoff" / "config.toml"
 
 
 def validate_regex(pat: object, what: str = "regex") -> re.Pattern[str]:

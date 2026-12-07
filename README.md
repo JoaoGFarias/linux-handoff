@@ -1,4 +1,4 @@
-# artix-migrate
+# linux-handoff
 
 An interactive terminal UI that moves your stuff from an **old Linux laptop** to the **machine you are sitting at** over
 SSH + rsync, with guard rails: your home directory (folders, dotfiles, configs, keys) and the list of packages you installed.
@@ -48,15 +48,25 @@ Requirements:
   optional package install.
 - Both machines on the same network.
 
+Install from [PyPI](https://pypi.org/project/linux-handoff/) on the new machine (pick one):
+
 ```sh
-git clone <this repo> && cd artix-migrate
-uv run artix-migrate --dry-run          # nothing is copied; see what would happen
-uv run artix-migrate                    # the real thing
-uv run artix-migrate --demo             # try the UI using THIS machine as the "old laptop" (no SSH)
-uv run artix-migrate --staging ~/old-laptop
-uv run artix-migrate --list-os          # supported OS profiles
-uv run artix-migrate --source-os debian --target-os fedora
+uv tool install linux-handoff      # or: pipx install linux-handoff
 ```
+
+Then run it:
+
+```sh
+linux-handoff --dry-run          # nothing is copied; see what would happen
+linux-handoff                    # the real thing
+linux-handoff --demo             # try the UI using THIS machine as the "old laptop" (no SSH)
+linux-handoff --staging ~/old-laptop
+linux-handoff --list-os          # supported OS profiles
+linux-handoff --source-os debian --target-os fedora
+```
+
+Upgrade later with `uv tool upgrade linux-handoff` (or `pipx upgrade linux-handoff`). To run from a checkout instead:
+`git clone https://github.com/JoaoGFarias/linux-handoff && cd linux-handoff && uv run linux-handoff --dry-run`.
 
 On the old laptop make sure sshd is running, e.g. `sudo systemctl start sshd`, `sudo rc-service sshd start` (OpenRC) or
 `sudo sv up sshd` (runit).
@@ -66,7 +76,7 @@ On the old laptop make sure sshd is running, e.g. `sudo systemctl start sshd`, `
 Package migration is done per package manager: **pacman** (Arch, Artix, Manjaro, EndeavourOS, CachyOS, Omarchy), **apt**
 (Debian, Ubuntu, Linux Mint, Pop!_OS), **dnf** (Fedora, RHEL family), **zypper** (openSUSE), **apk** (Alpine) and **xbps**
 (Void). Any other system works in *files only* mode (the `generic` profile): your home directory is copied, packages are not.
-Run `artix-migrate --list-os` for the exact list. Package names are not translated between distributions; only packages
+Run `linux-handoff --list-os` for the exact list. Package names are not translated between distributions; only packages
 that exist under the same name in the new system's repositories are offered.
 
 <!-- MATRIX:START -->
@@ -105,7 +115,7 @@ Both systems are detected automatically (`/etc/os-release` on the old laptop, th
 |---|---|
 | `--source-os ID` | OS of the old laptop: a profile id, or `auto` |
 | `--target-os ID` | OS of this machine: a profile id, or `auto` |
-| `--config PATH` | config file (default `~/.config/artix-migrate/config.toml`, honours `$XDG_CONFIG_HOME`) |
+| `--config PATH` | config file (default `~/.config/linux-handoff/config.toml`, honours `$XDG_CONFIG_HOME`) |
 | `--list-os` | print the supported profile ids (including custom ones) and exit |
 
 The Connect screen has the same two choices ("Source OS" / "Target OS"). Precedence: command line, then the config file,

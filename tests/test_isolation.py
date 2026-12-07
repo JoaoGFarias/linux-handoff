@@ -1,8 +1,8 @@
 """The suite must never touch the real user's files: every home-derived path is inside a temp dir."""
 import os
 
-from artix_migrate import conn, selection, theme
-from artix_migrate.app import MigrateApp
+from linux_handoff import conn, selection, theme
+from linux_handoff.app import MigrateApp
 
 
 def test_every_home_derived_path_is_redirected(_isolated_home):
@@ -13,6 +13,6 @@ def test_every_home_derived_path_is_redirected(_isolated_home):
     assert theme.PATH.startswith(home)
     app = MigrateApp(demo=True)
     assert app.dest_home == home and app.staging.startswith(home)
-    from artix_migrate import distros
+    from linux_handoff import distros
     for v in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
         assert os.environ[v].startswith(home)

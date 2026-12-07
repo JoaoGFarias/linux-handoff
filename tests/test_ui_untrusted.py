@@ -2,10 +2,10 @@
 import pytest
 from textual.widgets import TabbedContent
 
-from artix_migrate.app import MigrateApp
-from artix_migrate.inventory import Inventory, Item, Pkg, Repo
-from artix_migrate.screens.connect import ConnectScreen
-from artix_migrate.screens.select import ReviewModal, SelectScreen
+from linux_handoff.app import MigrateApp
+from linux_handoff.inventory import Inventory, Item, Pkg, Repo
+from linux_handoff.screens.connect import ConnectScreen
+from linux_handoff.screens.select import ReviewModal, SelectScreen
 
 HOSTILE = ["foo[", "bad[/zzz]", "[link=https://x]x", "[@click=app.quit]x"]
 ESCS = ["\x1b]0;PWNED", "\x1b]52;c;QUJD\x07", "\x1b[2J"]

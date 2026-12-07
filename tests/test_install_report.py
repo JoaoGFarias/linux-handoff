@@ -7,10 +7,10 @@ import stat
 
 import pytest
 
-from artix_migrate.distros import get_profile
-from artix_migrate.inventory import Pkg
-from artix_migrate.screens import transfer as T
-from artix_migrate.screens.transfer import DoneScreen
+from linux_handoff.distros import get_profile
+from linux_handoff.inventory import Pkg
+from linux_handoff.screens import transfer as T
+from linux_handoff.screens.transfer import DoneScreen
 
 from tests.test_transfer_distros import mkapp, text_of
 
@@ -51,13 +51,13 @@ def test_log_perms_and_symlink(tmp_path, monkeypatch):
     os.close(fd)
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode) == 0o700
-    assert path.startswith(str(tmp_path / "s" / "artix-migrate" / "install-"))
+    assert path.startswith(str(tmp_path / "s" / "linux-handoff" / "install-"))
 
 
 def test_log_refuses_symlinked_dir(tmp_path, monkeypatch):
     (tmp_path / "s").mkdir()
     (tmp_path / "elsewhere").mkdir()
-    os.symlink(tmp_path / "elsewhere", tmp_path / "s" / "artix-migrate")
+    os.symlink(tmp_path / "elsewhere", tmp_path / "s" / "linux-handoff")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "s"))
     with pytest.raises(OSError):
         T.open_log()

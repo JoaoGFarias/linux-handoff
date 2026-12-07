@@ -37,8 +37,8 @@ set -- $(lookup "$TGT"); T_IMG=${1:-}; T_FAM=${2:-}
 [ -n "$S_IMG" ] || { echo "unknown source distro '$SRC' (see docker/distros.conf)" >&2; exit 2; }
 [ -n "$T_IMG" ] || { echo "unknown target distro '$TGT' (see docker/distros.conf)" >&2; exit 2; }
 
-SRC_TAG=artix-migrate-mm-source-$SRC
-TGT_TAG=artix-migrate-mm-target-$TGT
+SRC_TAG=linux-handoff-mm-source-$SRC
+TGT_TAG=linux-handoff-mm-target-$TGT
 NET=am-mm-$$
 CSRC=am-mm-src-$$
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/am-mm.XXXXXX")
@@ -79,9 +79,9 @@ chmod 644 "$WORK/ssh/known_hosts"
 rc=0
 $ENGINE run --rm --network "$NET" \
   -v "$ROOT":/src:ro,Z -v "$WORK/ssh":/ssh-in:ro,Z \
-  -e ARTIX_MIGRATE_INTEGRATION=1 -e ARTIX_MIGRATE_SOURCE_HOST=source -e ARTIX_MIGRATE_SOURCE_USER=alice \
-  -e ARTIX_MIGRATE_SOURCE_KEY=/root/.ssh/id_ed25519 -e ARTIX_MIGRATE_KNOWN_HOSTS=/root/.ssh/known_hosts -e "ARTIX_MIGRATE_SOURCE_DISTRO=$SRC" \
-  -e "ARTIX_MIGRATE_TARGET_DISTRO=$TGT" -e "ARTIX_MIGRATE_SIMULATED=$S_SIM" \
+  -e LINUX_HANDOFF_INTEGRATION=1 -e LINUX_HANDOFF_SOURCE_HOST=source -e LINUX_HANDOFF_SOURCE_USER=alice \
+  -e LINUX_HANDOFF_SOURCE_KEY=/root/.ssh/id_ed25519 -e LINUX_HANDOFF_KNOWN_HOSTS=/root/.ssh/known_hosts -e "LINUX_HANDOFF_SOURCE_DISTRO=$SRC" \
+  -e "LINUX_HANDOFF_TARGET_DISTRO=$TGT" -e "LINUX_HANDOFF_SIMULATED=$S_SIM" \
   "$TGT_TAG" sh -c '
     set -eu
     export PATH="$HOME/.local/bin:$PATH"

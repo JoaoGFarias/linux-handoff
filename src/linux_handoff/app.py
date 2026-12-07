@@ -15,7 +15,7 @@ class MigrateApp(App):
     """Shared state lives on the app. Flow (each screen replaces the previous with switch_screen):
     ConnectScreen -> ScanScreen -> SelectScreen -> (ReviewModal) -> TransferScreen -> DoneScreen
     """
-    TITLE = "artix-migrate"
+    TITLE = "linux-handoff"
     CSS = """
     Screen { background: $background; }
     """

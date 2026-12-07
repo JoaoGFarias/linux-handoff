@@ -1,9 +1,9 @@
 """Conflict detection: repo packages that conflict with the installed set are unselected."""
 import pytest
 
-from artix_migrate import distros as D
-from artix_migrate import inventory as I
-from artix_migrate.conn import Conn
+from linux_handoff import distros as D
+from linux_handoff import inventory as I
+from linux_handoff.conn import Conn
 
 PACMAN = D.BACKENDS["pacman"]
 

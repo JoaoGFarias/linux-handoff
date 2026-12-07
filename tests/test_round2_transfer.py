@@ -8,9 +8,9 @@ import sys
 import pytest
 from textual.widgets import Static
 
-from artix_migrate.conn import Conn
-from artix_migrate.inventory import Item
-from artix_migrate.screens import transfer as T
+from linux_handoff.conn import Conn
+from linux_handoff.inventory import Item
+from linux_handoff.screens import transfer as T
 
 from .test_transfer import FakeConn, drive, make_app
 
@@ -86,7 +86,7 @@ async def test_cancelled_partial_staging_is_locked_down(tmp_path):
     old = os.umask(0)
     try:
         app = make_app(tmp_path, "staging", [Item("folders", "d", "/o/d", True, 4)], ScriptConn(0, sleep=30), src="/o")
-        from artix_migrate.screens.transfer import TransferScreen, DoneScreen
+        from linux_handoff.screens.transfer import TransferScreen, DoneScreen
         async with app.run_test(size=(120, 40)) as pilot:
             await app.push_screen(TransferScreen())
             f = tmp_path / "stg" / "folders" / "d" / "sub" / "f"

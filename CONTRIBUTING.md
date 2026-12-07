@@ -6,7 +6,7 @@ every behaviour change starts with a failing test.
 ## Workflow (TDD)
 
 1. Write a failing test in `tests/` (new files for new areas; keep existing tests green).
-2. Make it pass with the smallest change in `src/artix_migrate/`.
+2. Make it pass with the smallest change in `src/linux_handoff/`.
 3. Run the whole suite, then open a pull request.
 
 Data coming from the old laptop (file names, package names, `os-release`, command output) is untrusted. Parse
@@ -29,9 +29,9 @@ uv run python scripts/check_licenses.py      # runtime dependency licenses must 
 ## Adding a distro profile
 
 Profiles (OS id, `ID_LIKE` matching, package-manager backend, which `~/.config` entries the distro provisions
-itself) live in `src/artix_migrate/distros.py`; read its module docstring first.
+itself) live in `src/linux_handoff/distros.py`; read its module docstring first.
 
-* **Without touching code:** describe the profile in `~/.config/artix-migrate/config.toml`
+* **Without touching code:** describe the profile in `~/.config/linux-handoff/config.toml`
   (`$XDG_CONFIG_HOME` is honoured). The accepted keys are defined by `load_config` / `resolve_profiles` in
   `distros.py`; the file is capped at 64 KiB and validated.
 * **In code:** add an `OSProfile` next to the existing ones, reuse an existing `PkgBackend` (pacman, apt, dnf,

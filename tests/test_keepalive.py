@@ -13,8 +13,8 @@ import time
 
 import pytest
 
-from artix_migrate import conn as C
-from artix_migrate.conn import Conn, ConnError, ConnLost
+from linux_handoff import conn as C
+from linux_handoff.conn import Conn, ConnError, ConnLost
 
 from .helpers import run_guarded
 

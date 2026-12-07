@@ -7,12 +7,12 @@ from textual.css.query import NoMatches
 from textual.worker import WorkerCancelled
 from textual.widgets import Button, Input, SelectionList, Select, Static
 
-from artix_migrate import selection as S
-from artix_migrate.app import MigrateApp
-from artix_migrate.inventory import Inventory, Item, Pkg
-from artix_migrate.screens import connect as C
-from artix_migrate.screens.connect import ConnectScreen
-from artix_migrate.screens.select import ReviewModal, SelectScreen
+from linux_handoff import selection as S
+from linux_handoff.app import MigrateApp
+from linux_handoff.inventory import Inventory, Item, Pkg
+from linux_handoff.screens import connect as C
+from linux_handoff.screens.connect import ConnectScreen
+from linux_handoff.screens.select import ReviewModal, SelectScreen
 
 
 @pytest.fixture(autouse=True)

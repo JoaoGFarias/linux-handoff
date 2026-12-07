@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from artix_migrate.screens import transfer as T
+from linux_handoff.screens import transfer as T
 
 VENV = "/home/u/Work/tool/.venv"
 

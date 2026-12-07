@@ -1,7 +1,7 @@
 [project]
-name = "artix-migrate"
-version = "0.3.0"
-description = "Interactive TUI to migrate an old Arch-family laptop to a new one over SSH + rsync"
+name = "linux-handoff"
+version = "0.4.0"
+description = "Interactive TUI to move your files, configs, keys and packages from an old Linux machine to a new one over SSH + rsync"
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
@@ -25,8 +25,14 @@ dependencies = [
     "textual>=8.2.8",
 ]
 
+[project.urls]
+Homepage = "https://github.com/JoaoGFarias/linux-handoff"
+Repository = "https://github.com/JoaoGFarias/linux-handoff"
+Issues = "https://github.com/JoaoGFarias/linux-handoff/issues"
+Changelog = "https://github.com/JoaoGFarias/linux-handoff/blob/master/CHANGELOG.md"
+
 [project.scripts]
-artix-migrate = "artix_migrate:main"
+linux-handoff = "linux_handoff:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

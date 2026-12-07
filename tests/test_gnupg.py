@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from artix_migrate.inventory import Item
+from linux_handoff.inventory import Item
 
 from .helpers import run_guarded
 from .test_transfer import drive, make_app

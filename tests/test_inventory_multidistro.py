@@ -1,10 +1,10 @@
 """Multi-distro inventory: source/target detection, per-backend package listing, notes."""
 import pytest
 
-from artix_migrate import distros as D
-from artix_migrate import inventory as I
-from artix_migrate.conn import Conn
-from artix_migrate.distros import Config, get_profile
+from linux_handoff import distros as D
+from linux_handoff import inventory as I
+from linux_handoff.conn import Conn
+from linux_handoff.distros import Config, get_profile
 
 
 def osrel(id_, like="", pretty="X"):

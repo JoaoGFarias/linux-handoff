@@ -2,9 +2,9 @@
 import pytest
 from textual.widgets import SelectionList, Static, TabbedContent
 
-from artix_migrate.app import MigrateApp
-from artix_migrate.inventory import Inventory, Pkg
-from artix_migrate.screens.select import SelectScreen
+from linux_handoff.app import MigrateApp
+from linux_handoff.inventory import Inventory, Pkg
+from linux_handoff.screens.select import SelectScreen
 from tests.test_selection_ui import wait_for, select_ready, _home  # noqa: F401
 from tests.test_ui_untrusted import screen_text, check_clean
 

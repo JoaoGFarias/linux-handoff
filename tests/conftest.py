@@ -35,7 +35,7 @@ def _isolated_home(tmp_path_factory, monkeypatch):
                  ("XDG_DATA_HOME", ".local/share"), ("XDG_CACHE_HOME", ".cache")):
         monkeypatch.setenv(v, str(home / d))
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-    from artix_migrate import theme
+    from linux_handoff import theme
     monkeypatch.setattr(theme, "PATH", str(home / ".local/state/omarchy/current/theme/colors.toml"))
     assert os.path.expanduser("~") == str(home)
     yield home
@@ -46,7 +46,7 @@ def fake_local_arch(request, monkeypatch):
     """Pin the *local* machine to a plain Arch-family host with pacman (independent of the real host)."""
     if request.node.get_closest_marker("real_local_os"):
         return
-    from artix_migrate import inventory
+    from linux_handoff import inventory
     monkeypatch.setattr(inventory, "_local_os_release", lambda: 'ID=arch\nID_LIKE=""\n')
     monkeypatch.setattr(inventory, "_local_cmds", lambda: {"pacman", "paru", "yay"})
     monkeypatch.setattr(inventory, "_local_omarchy", lambda: False)
@@ -57,7 +57,7 @@ def _no_real_local_pkg_queries(request, monkeypatch):
     """Never run the real pacman -Si/-Qi on the host; test_inventory_conflicts tests _local_argv itself."""
     if request.node.module.__name__.endswith("test_inventory_conflicts"):
         return
-    from artix_migrate import inventory
+    from linux_handoff import inventory
 
     async def none(*a, **k):
         return None

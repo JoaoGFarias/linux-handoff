@@ -376,7 +376,7 @@ def state_dir() -> str:
     base = os.environ.get("XDG_STATE_HOME", "")
     if not base or not os.path.isabs(base):
         base = os.path.join(os.path.expanduser("~"), ".local", "state")
-    return os.path.join(base, "artix-migrate")
+    return os.path.join(base, "linux-handoff")
 
 
 def open_log() -> tuple[int, str]:

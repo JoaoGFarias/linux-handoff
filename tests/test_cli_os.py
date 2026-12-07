@@ -3,8 +3,8 @@ import sys
 
 import pytest
 
-import artix_migrate as A
-from artix_migrate import distros
+import linux_handoff as A
+from linux_handoff import distros
 
 
 def _run_main(monkeypatch, argv, tmp_path, config_text=None):
@@ -16,14 +16,14 @@ def _run_main(monkeypatch, argv, tmp_path, config_text=None):
 
         def run(self):
             seen.update(source_os=self.source_os, target_os=self.target_os, config=self.config)
-    import artix_migrate.app as appmod
+    import linux_handoff.app as appmod
     monkeypatch.setattr(appmod, "MigrateApp", FakeApp)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     if config_text is not None:
         p = tmp_path / "c.toml"
         p.write_text(config_text)
         argv = [*argv, "--config", str(p)]
-    monkeypatch.setattr(sys, "argv", ["artix-migrate", *argv])
+    monkeypatch.setattr(sys, "argv", ["linux-handoff", *argv])
     A.main()
     return seen
 
@@ -97,12 +97,12 @@ def test_list_os(monkeypatch, tmp_path, capsys):
     class Boom:
         def __init__(self, **kw):
             raise AssertionError("no TUI for --list-os")
-    import artix_migrate.app as appmod
+    import linux_handoff.app as appmod
     monkeypatch.setattr(appmod, "MigrateApp", Boom)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     p = tmp_path / "c.toml"
     p.write_text('[[profile]]\nid = "mydistro"\nname = "My Distro"\nbackend = "xbps"\n')
-    monkeypatch.setattr(sys, "argv", ["artix-migrate", "--list-os", "--config", str(p)])
+    monkeypatch.setattr(sys, "argv", ["linux-handoff", "--list-os", "--config", str(p)])
     A.main()      # returns normally => exit 0
     out = capsys.readouterr().out
     for prof in distros.list_profiles():
@@ -114,7 +114,7 @@ def test_list_os(monkeypatch, tmp_path, capsys):
 def test_list_os_config_error(monkeypatch, tmp_path, capsys):
     p = tmp_path / "c.toml"
     p.write_text("[[[")
-    monkeypatch.setattr(sys, "argv", ["artix-migrate", "--list-os", "--config", str(p)])
+    monkeypatch.setattr(sys, "argv", ["linux-handoff", "--list-os", "--config", str(p)])
     with pytest.raises(SystemExit) as e:
         A.main()
     assert e.value.code == 2

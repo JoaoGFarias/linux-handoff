@@ -1,10 +1,10 @@
-"""Tests for artix_migrate.distros: backends, profiles, os-release parsing, detection, config."""
+"""Tests for linux_handoff.distros: backends, profiles, os-release parsing, detection, config."""
 import re
 
 import pytest
 
-from artix_migrate import distros as d
-from artix_migrate.distros import (BACKENDS, Config, ConfigError, OSProfile, get_profile,
+from linux_handoff import distros as d
+from linux_handoff.distros import (BACKENDS, Config, ConfigError, OSProfile, get_profile,
                                    list_profiles, load_config, parse_os_release,
                                    detect_profile, resolve_profiles)
 
@@ -120,7 +120,7 @@ def test_system_re_tables(bid):
 
 
 def test_pacman_system_matches_legacy_artix_re():
-    from artix_migrate.inventory import ARTIX_RE
+    from linux_handoff.inventory import ARTIX_RE
     for n in ["linux", "linux-zen", "base", "git", "s6-rc", "foo-runit", "dinit", "66", "neovim"]:
         assert BACKENDS["pacman"].is_system(n) == bool(ARTIX_RE.search(n)), n
 
@@ -185,7 +185,7 @@ def test_omarchy_managed_config_moved_here():
     assert p.managed_note == "managed by Omarchy"
     assert get_profile("arch").managed_config == frozenset()
     assert ".cargo" in p.reinstall and ".nvm" in p.reinstall
-    from artix_migrate.inventory import OMARCHY_CONFIG
+    from linux_handoff.inventory import OMARCHY_CONFIG
     assert set(OMARCHY_CONFIG) <= p.managed_config
 
 
@@ -325,12 +325,12 @@ def w(tmp_path, text):
 
 def test_config_default_path_xdg(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "x"))
-    assert d.default_config_path() == tmp_path / "x" / "artix-migrate" / "config.toml"
+    assert d.default_config_path() == tmp_path / "x" / "linux-handoff" / "config.toml"
     monkeypatch.delenv("XDG_CONFIG_HOME")
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert d.default_config_path() == tmp_path / ".config" / "artix-migrate" / "config.toml"
+    assert d.default_config_path() == tmp_path / ".config" / "linux-handoff" / "config.toml"
     monkeypatch.setenv("XDG_CONFIG_HOME", "relative/path")  # spec: must be absolute, else ignored
-    assert d.default_config_path() == tmp_path / ".config" / "artix-migrate" / "config.toml"
+    assert d.default_config_path() == tmp_path / ".config" / "linux-handoff" / "config.toml"
 
 
 def test_config_missing_is_defaults(tmp_path, monkeypatch):

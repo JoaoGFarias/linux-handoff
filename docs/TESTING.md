@@ -49,7 +49,7 @@ ubuntu, fedora, opensuse, alpine, void. What happens:
    installed package names are saved to `/opt/fixture/expected-packages.txt`).
 2. Build `docker/target/Dockerfile` for the target (client side: ssh, rsync, python, uv).
 3. Start the source on a private network, then run `pytest tests/integration` inside the target container with
-   `ARTIX_MIGRATE_INTEGRATION=1` and the connection details in `ARTIX_MIGRATE_SOURCE_*` environment variables.
+   `LINUX_HANDOFF_INTEGRATION=1` and the connection details in `LINUX_HANDOFF_SOURCE_*` environment variables.
    Without that variable the integration tests are skipped, so a normal `pytest` run is unaffected.
 4. Remove the container, network and temp files (images are kept for reuse unless `CLEAN_IMAGES=1`).
 
@@ -62,7 +62,7 @@ cross-family note is present when the families differ (skipped for same-family p
 pinned to a fake Arch host by `tests/conftest.py`, so scan assertions are about the source only.
 
 `tests/conftest.py` redirects HOME/XDG_* per test, so the harness cannot rely on `~/.ssh/known_hosts`: it passes
-`ARTIX_MIGRATE_KNOWN_HOSTS` (a file outside HOME) and the `conn` fixture installs it at `conn.known_hosts_path()`.
+`LINUX_HANDOFF_KNOWN_HOSTS` (a file outside HOME) and the `conn` fixture installs it at `conn.known_hosts_path()`.
 
 Artix: there is no official Artix container image, so `artix` is **simulated**: an Arch image whose `os-release`
 says `ID=artix` plus OpenRC-style markers. It exercises the code paths, not a real Artix/OpenRC system, and must
@@ -82,11 +82,11 @@ Containers cannot cover everything (init systems, real package DBs of an old ins
 pair by hand on real machines or VMs, run the tool in dry-run mode on the target:
 
 ```sh
-uv run artix-migrate --source-os <id> --target-os <id> --dry-run
+uv run linux-handoff --source-os <id> --target-os <id> --dry-run
 ```
 
 `--source-os` / `--target-os` (an id from `distros.py`, e.g. `debian`, `fedora`, `void`; default is auto-detect) and
-`--dry-run` are the intended interface and are being added by another change; check `artix-migrate --help` for what
+`--dry-run` are the intended interface and are being added by another change; check `linux-handoff --help` for what
 your checkout supports. Record the outcome as "manually verified" in `docs/MATRIX.md` with the date and what you did.
 
 ## What "tested" means in the README table

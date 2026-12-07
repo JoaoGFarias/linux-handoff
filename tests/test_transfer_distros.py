@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import pytest
 from textual.widgets import Button, Static
 
-from artix_migrate.app import MigrateApp
-from artix_migrate.distros import get_profile
-from artix_migrate.inventory import Inventory, Pkg
-from artix_migrate.screens import transfer as T
-from artix_migrate.screens.transfer import DoneScreen, TransferScreen
+from linux_handoff.app import MigrateApp
+from linux_handoff.distros import get_profile
+from linux_handoff.inventory import Inventory, Pkg
+from linux_handoff.screens import transfer as T
+from linux_handoff.screens.transfer import DoneScreen, TransferScreen
 
 YAY = ["yay", "-S", "--needed", "--answerclean", "None", "--answerdiff", "None", "--answeredit", "None", "--"]
 PREFIX = {"pacman": ["sudo", "pacman", "-S", "--needed", "--noconfirm", "--"],

@@ -115,7 +115,7 @@ class ConnectScreen(Screen):
         yield StepBar(0)
         with VerticalScroll(id="body"):
             with Vertical(id="card"):
-                yield Static("artix-migrate", id="title")
+                yield Static("linux-handoff", id="title")
                 yield Static("Bring your old Linux laptop home", id="tagline")
                 yield Static("Demo mode: this machine is the old laptop", id="demo")
                 with Horizontal(id="row", classes="row formfield"):

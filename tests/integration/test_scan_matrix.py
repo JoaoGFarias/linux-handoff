@@ -2,7 +2,7 @@
 
 Ground truth comes from the source image (docker/source/seed.sh):
   /etc/os-release                   real for every distro; for 'artix' it is an Arch image rewritten to ID=artix
-                                    (ARTIX_MIGRATE_SIMULATED=artix) -- NOT a real Artix system
+                                    (LINUX_HANDOFF_SIMULATED=artix) -- NOT a real Artix system
   /opt/fixture/expected-packages.txt  explicitly-installed names from the distro's own package DB
 The local (target) side is pinned to a fake Arch host by tests/conftest.py, so these assertions are about how the
 SOURCE is detected and read, deterministically, whatever distro the test runs in.
@@ -13,8 +13,8 @@ import shlex
 
 import pytest
 
-from artix_migrate import inventory
-from artix_migrate.distros import MAX_LIST
+from linux_handoff import inventory
+from linux_handoff.distros import MAX_LIST
 
 from .conftest import SOURCE_HOME, skip_unless_integration
 
@@ -48,7 +48,7 @@ async def _expected(conn):
 
 async def test_os_release_detected(conn, labels):
     _, out = await conn.run("cat /etc/os-release")
-    from artix_migrate.distros import parse_os_release
+    from linux_handoff.distros import parse_os_release
     info = parse_os_release(out)
     want = labels["SOURCE_DISTRO"]
     if labels["SIMULATED"] == "artix":

@@ -3,8 +3,8 @@ import stat
 
 import pytest
 
-from artix_migrate import inventory as I
-from artix_migrate.conn import Conn
+from linux_handoff import inventory as I
+from linux_handoff.conn import Conn
 
 
 @pytest.fixture

@@ -10,11 +10,11 @@ import time
 
 import pytest
 
-import artix_migrate as A
-from artix_migrate import conn as C
-from artix_migrate import inventory as I
-from artix_migrate.conn import Conn, ConnError
-from artix_migrate.sanitize import clean, safe_host, safe_name, safe_pkg
+import linux_handoff as A
+from linux_handoff import conn as C
+from linux_handoff import inventory as I
+from linux_handoff.conn import Conn, ConnError
+from linux_handoff.sanitize import clean, safe_host, safe_name, safe_pkg
 from .test_conn import FAKE_KEYGEN, FAKE_KEYSCAN, env, keytools, script  # noqa: F401
 
 
@@ -94,8 +94,8 @@ def test_tmpdir_long_path_uses_short_base(tmp_path, monkeypatch):
 
 SIG_SCRIPT = textwrap.dedent("""
     import os, sys, time
-    import artix_migrate as A
-    from artix_migrate import conn as C
+    import linux_handoff as A
+    from linux_handoff import conn as C
     c = C.Conn(host="h")
     c._dir = C.make_conn_tmpdir()
     open(os.path.join(c._dir, "pw"), "w").write("secret")

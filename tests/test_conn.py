@@ -8,8 +8,8 @@ import tempfile
 
 import pytest
 
-from artix_migrate import conn as C
-from artix_migrate.conn import Conn, ConnError
+from linux_handoff import conn as C
+from linux_handoff.conn import Conn, ConnError
 
 PW = "s3cr3t-PW-xyz"
 
@@ -130,7 +130,7 @@ async def test_connect_failure_cleans_tempdir(env, monkeypatch):
     c = Conn(host="h", user="u", password=PW)
     with pytest.raises(ConnError):
         await c.connect()
-    assert glob.glob(os.path.join(env.tmp, "artix-migrate-*")) == []
+    assert glob.glob(os.path.join(env.tmp, "linux-handoff-*")) == []
     assert c._dir == ""
     assert c.password == ""
 
